@@ -1,0 +1,126 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --surface-subtle: #f3f4f7;
+  --text: #1d2129;
+  --text-muted: #5f6878;
+  --text-faint: #8b95a7;
+  --border: #e6e8ec;
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: #eef0ff;
+}
+
+.dark {
+  --bg: #0f1115;
+  --surface: #171a21;
+  --surface-subtle: #1f232c;
+  --text: #e8eaf0;
+  --text-muted: #a3abba;
+  --text-faint: #6b7385;
+  --border: #262a34;
+  --accent: #8b8cff;
+  --accent-hover: #a5a6ff;
+  --accent-soft: #23254a;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+.nd30-surface {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.nd30-subtle {
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+/* Live A4 Decree 30 paper styling */
+.nd30-paper {
+  font-family: "Times New Roman", Times, serif;
+  color: #000000;
+  background: #ffffff;
+  width: 210mm;
+  min-height: 297mm;
+  padding: 20mm 15mm 20mm 30mm;
+  box-shadow: 0 12px 38px rgba(15, 23, 42, 0.14);
+  line-height: 1.38;
+  font-size: 13pt;
+  box-sizing: border-box;
+  position: relative;
+}
+
+.nd30-paper-compact {
+  transform-origin: top center;
+}
+
+.nd30-paper-margin-guide {
+  outline: 1px dashed #6366f1;
+  outline-offset: -1px;
+}
+
+/* Clean scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
+}
+
+/* Print only the A4 Decree 30 document */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
+  html,
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only-container {
+    display: block !important;
+    position: static !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+  .nd30-paper {
+    box-shadow: none !important;
+    margin: 0 !important;
+    width: 210mm !important;
+    min-height: 297mm !important;
+    padding: 20mm 15mm 20mm 30mm !important;
+    transform: none !important;
+  }
+}
