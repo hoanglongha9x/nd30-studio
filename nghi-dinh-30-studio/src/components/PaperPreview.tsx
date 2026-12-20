@@ -1,6 +1,7 @@
 import type { ND30Document } from '../types/nd30.ts';
 import { formatND30Date } from '../utils/nd30Auditor.ts';
 import { inferColumnAlignment, isMajorHeadingLine } from '../utils/blocks.ts';
+import { getLogoDimensionsMm } from '../utils/logoHelper.ts';
 
 interface PaperPreviewProps {
   doc: ND30Document;
@@ -16,6 +17,8 @@ export function PaperPreview({
   const isCongVan = doc.docType === 'cong-van';
   const isQD = doc.docType === 'quyet-dinh';
   const formattedDate = formatND30Date(doc);
+  const activeLogo = doc.logo?.enabled && doc.logo.dataUrl ? doc.logo : undefined;
+  const logoDims = activeLogo ? getLogoDimensionsMm(activeLogo) : undefined;
 
   return (
     <div
@@ -39,16 +42,83 @@ export function PaperPreview({
               : 'min-h-[257mm] flex flex-col'
           }
         >
+          {/* Optional top-left logo (page 1 only, above Quốc hiệu / Cơ quan) */}
+          {activeLogo && activeLogo.position === 'top-left' && logoDims && (
+            <div className="mb-[8pt] text-left">
+              <img
+                src={activeLogo.dataUrl}
+                alt="Logo đơn vị"
+                style={{
+                  width: `${logoDims.widthMm}mm`,
+                  height: `${logoDims.heightMm}mm`,
+                  maxWidth: '100%',
+                  objectFit: 'contain',
+                  display: 'block',
+                }}
+              />
+            </div>
+          )}
+
           {/* Header table: Cơ quan ban hành & Quốc hiệu Tiêu ngữ */}
-          <div className="grid grid-cols-[44%_56%] text-center items-start gap-2">
+          <div
+            className={`grid grid-cols-[44%_56%] text-center gap-2 ${
+              activeLogo?.position === 'above-org'
+                ? 'items-end'
+                : activeLogo?.position === 'left-of-org'
+                  ? 'items-center'
+                  : 'items-start'
+            }`}
+          >
             <div>
-              <div className="text-[12pt] uppercase leading-tight tracking-[0.01em]">
-                {doc.parentAgency || '\u00A0'}
-              </div>
-              <div className="mt-[2pt] inline-block text-[12pt] font-bold uppercase leading-tight">
-                {doc.issuingAgency || 'TÊN CƠ QUAN BAN HÀNH'}
-                <div className="mx-auto mt-[3pt] w-[42%] border-b border-black" />
-              </div>
+              {activeLogo && activeLogo.position === 'above-org' && logoDims && (
+                <div className="mb-[5pt] flex justify-center">
+                  <img
+                    src={activeLogo.dataUrl}
+                    alt="Logo đơn vị"
+                    style={{
+                      width: `${logoDims.widthMm}mm`,
+                      height: `${logoDims.heightMm}mm`,
+                      maxWidth: '100%',
+                      objectFit: 'contain',
+                    }}
+                  />
+                </div>
+              )}
+
+              {activeLogo && activeLogo.position === 'left-of-org' && logoDims ? (
+                <div className="flex items-center justify-center gap-2">
+                  <img
+                    src={activeLogo.dataUrl}
+                    alt="Logo đơn vị"
+                    style={{
+                      width: `${logoDims.widthMm}mm`,
+                      height: `${logoDims.heightMm}mm`,
+                      maxWidth: '42%',
+                      objectFit: 'contain',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <div className="text-center min-w-0">
+                    <div className="text-[11.5pt] uppercase leading-tight tracking-[0.01em]">
+                      {doc.parentAgency || '\u00A0'}
+                    </div>
+                    <div className="mt-[2pt] inline-block text-[11.5pt] font-bold uppercase leading-tight">
+                      {doc.issuingAgency || 'TÊN CƠ QUAN BAN HÀNH'}
+                      <div className="mx-auto mt-[3pt] w-[42%] border-b border-black" />
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="text-[12pt] uppercase leading-tight tracking-[0.01em]">
+                    {doc.parentAgency || '\u00A0'}
+                  </div>
+                  <div className="mt-[2pt] inline-block text-[12pt] font-bold uppercase leading-tight">
+                    {doc.issuingAgency || 'TÊN CƠ QUAN BAN HÀNH'}
+                    <div className="mx-auto mt-[3pt] w-[42%] border-b border-black" />
+                  </div>
+                </>
+              )}
             </div>
             <div>
               <div className="text-[12pt] font-bold uppercase leading-tight tracking-[0.01em]">

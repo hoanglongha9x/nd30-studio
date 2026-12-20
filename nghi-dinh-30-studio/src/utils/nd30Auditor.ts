@@ -120,6 +120,30 @@ export function auditDocument(doc: ND30Document): AuditResult {
     }),
   });
 
+  // 2.1 Ghi chú nhận diện đơn vị (Logo tiêu đề — KHÔNG trừ điểm NĐ 30)
+  if (doc.logo?.enabled && doc.logo.dataUrl) {
+    const oversized = doc.logo.heightMm > 26;
+    items.push({
+      id: 'logo-identity-note',
+      category: 'co-quan',
+      categoryLabel: 'Cơ quan ban hành',
+      title: 'Đang bật chế độ nhận diện đơn vị (có logo)',
+      detail: oversized
+        ? `Chiều cao logo đang là ${doc.logo.heightMm}mm (> 26mm) — dễ chiếm nhiều diện tích trang 1. Khuyên dùng 14–20mm (không trừ điểm NĐ 30).`
+        : `Đang hiển thị logo (${doc.logo.position}, cao ${doc.logo.heightMm}mm). Không trừ điểm thể thức NĐ 30.`,
+      severity: oversized ? 'warning' : 'pass',
+      pointsAwarded: 0,
+      pointsMax: 0,
+      fixLabel: oversized ? 'Giảm chiều cao về 16mm' : undefined,
+      applyFix: oversized
+        ? (d) => ({
+            ...d,
+            logo: d.logo ? { ...d.logo, heightMm: 16 } : undefined,
+          })
+        : undefined,
+    });
+  }
+
   // 3. Số & Ký hiệu (10đ)
   const numTrim = doc.docNumber.trim();
   const isCongVan = doc.docType === 'cong-van';

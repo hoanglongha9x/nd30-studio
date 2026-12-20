@@ -4,6 +4,7 @@ import {
   Document,
   Footer,
   Header,
+  ImageRun,
   Packer,
   PageNumber,
   Paragraph,
@@ -19,6 +20,7 @@ import {
 import type { ContentBlock, ND30Document, TableAlignment } from '../types/nd30.ts';
 import { formatND30Date } from './nd30Auditor.ts';
 import { inferColumnAlignment, isMajorHeadingLine } from './blocks.ts';
+import { dataUrlToUint8Array, getLogoDimensionsPx96 } from './logoHelper.ts';
 
 const FONT_FAMILY = 'Times New Roman';
 
@@ -253,6 +255,128 @@ export function buildDocxDocument(doc: ND30Document): Document {
   const footerLeftWidth = Math.round(CONTENT_WIDTH_TWIP * 0.48);
   const footerRightWidth = CONTENT_WIDTH_TWIP - footerLeftWidth;
 
+  const activeLogo = doc.logo?.enabled && doc.logo.dataUrl ? doc.logo : undefined;
+  const makeLogoRun = (maxWidthPx?: number): ImageRun | null => {
+    if (!activeLogo) return null;
+    const raw = getLogoDimensionsPx96(activeLogo);
+    const scale = maxWidthPx && raw.width > maxWidthPx ? maxWidthPx / raw.width : 1;
+    return new ImageRun({
+      type: 'png',
+      data: dataUrlToUint8Array(activeLogo.dataUrl),
+      transformation: {
+        width: Math.max(1, Math.round(raw.width * scale)),
+        height: Math.max(1, Math.round(raw.height * scale)),
+      },
+    });
+  };
+
+  // top-left logo sits in the body right ABOVE headerTable (never in Page Header)
+  const topLeftLogoBlock: Paragraph[] =
+    activeLogo?.position === 'top-left'
+      ? [
+          new Paragraph({
+            alignment: AlignmentType.LEFT,
+            spacing: { before: 0, after: 120, line: 120 },
+            children: [makeLogoRun(Math.round(CONTENT_WIDTH_TWIP / 15))!],
+          }),
+        ]
+      : [];
+
+  // Build left header cell content depending on logo position
+  const buildAgencyParagraphs = (sizePt = 12): Paragraph[] => [
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 0, after: 20, line: 240 },
+      children: [makeRun((doc.parentAgency || '').toUpperCase(), { sizePt })],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 0, after: 0, line: 240 },
+      children: [
+        makeRun((doc.issuingAgency || '').toUpperCase(), {
+          sizePt,
+          bold: true,
+        }),
+      ],
+    }),
+    makeCenteredRule(Math.round(leftColWidth * 0.24), 80),
+  ];
+
+  const leftHeaderChildren: (Paragraph | Table)[] = [];
+  if (activeLogo?.position === 'above-org') {
+    leftHeaderChildren.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 0, after: 80, line: 120 },
+        children: [makeLogoRun(Math.round((leftColWidth * 0.85) / 15))!],
+      }),
+      ...buildAgencyParagraphs(12)
+    );
+  } else if (activeLogo?.position === 'left-of-org') {
+    const logoColTwip = Math.round(leftColWidth * 0.34);
+    const orgColTwip = leftColWidth - logoColTwip;
+    leftHeaderChildren.push(
+      new Table({
+        width: { size: leftColWidth, type: WidthType.DXA },
+        columnWidths: [logoColTwip, orgColTwip],
+        layout: TableLayoutType.FIXED,
+        borders: NO_BORDERS,
+        rows: [
+          new TableRow({
+            children: [
+              new TableCell({
+                width: { size: logoColTwip, type: WidthType.DXA },
+                borders: NO_CELL_BORDERS,
+                margins: { top: 0, bottom: 0, left: 0, right: 60 },
+                verticalAlign: VerticalAlign.CENTER,
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    spacing: { before: 0, after: 0, line: 120 },
+                    children: [makeLogoRun(Math.round((logoColTwip * 0.92) / 15))!],
+                  }),
+                ],
+              }),
+              new TableCell({
+                width: { size: orgColTwip, type: WidthType.DXA },
+                borders: NO_CELL_BORDERS,
+                margins: ZERO_CELL_MARGINS,
+                verticalAlign: VerticalAlign.CENTER,
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    spacing: { before: 0, after: 20, line: 230 },
+                    children: [makeRun((doc.parentAgency || '').toUpperCase(), { sizePt: 11 })],
+                  }),
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    spacing: { before: 0, after: 0, line: 230 },
+                    children: [
+                      makeRun((doc.issuingAgency || '').toUpperCase(), {
+                        sizePt: 11,
+                        bold: true,
+                      }),
+                    ],
+                  }),
+                  makeCenteredRule(Math.round(orgColTwip * 0.25), 60),
+                ],
+              }),
+            ],
+          }),
+        ],
+      })
+    );
+  } else {
+    leftHeaderChildren.push(...buildAgencyParagraphs(12));
+  }
+
+  const headerRowVerticalAlign =
+    activeLogo?.position === 'above-org'
+      ? VerticalAlign.BOTTOM
+      : activeLogo?.position === 'left-of-org'
+        ? VerticalAlign.CENTER
+        : VerticalAlign.TOP;
+
   const headerTable = new Table({
     width: { size: CONTENT_WIDTH_TWIP, type: WidthType.DXA },
     columnWidths: [leftColWidth, rightColWidth],
@@ -265,33 +389,14 @@ export function buildDocxDocument(doc: ND30Document): Document {
             width: { size: leftColWidth, type: WidthType.DXA },
             borders: NO_CELL_BORDERS,
             margins: ZERO_CELL_MARGINS,
-            verticalAlign: VerticalAlign.TOP,
-            children: [
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { before: 0, after: 20, line: 240 },
-                children: [
-                  makeRun((doc.parentAgency || '').toUpperCase(), { sizePt: 12 }),
-                ],
-              }),
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { before: 0, after: 0, line: 240 },
-                children: [
-                  makeRun((doc.issuingAgency || '').toUpperCase(), {
-                    sizePt: 12,
-                    bold: true,
-                  }),
-                ],
-              }),
-              makeCenteredRule(Math.round(leftColWidth * 0.28), 80),
-            ],
+            verticalAlign: headerRowVerticalAlign,
+            children: leftHeaderChildren,
           }),
           new TableCell({
             width: { size: rightColWidth, type: WidthType.DXA },
             borders: NO_CELL_BORDERS,
             margins: ZERO_CELL_MARGINS,
-            verticalAlign: VerticalAlign.TOP,
+            verticalAlign: headerRowVerticalAlign,
             children: [
               new Paragraph({
                 alignment: AlignmentType.CENTER,
@@ -745,6 +850,7 @@ export function buildDocxDocument(doc: ND30Document): Document {
           ? { default: makeContactFooter(), first: makeContactFooter() }
           : undefined,
         children: [
+          ...topLeftLogoBlock,
           headerTable,
           ...titleBlock,
           ...recipientElements,

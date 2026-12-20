@@ -37,6 +37,7 @@ import { importDocxFile } from './utils/docxImporter.ts';
 import { migrateLegacyDocument } from './utils/blocks.ts';
 import { PaperPreview } from './components/PaperPreview.tsx';
 import { BlockEditor } from './components/BlockEditor.tsx';
+import { LogoControlPanel } from './components/LogoControlPanel.tsx';
 import { AuditView, type ImportBannerInfo } from './components/AuditView.tsx';
 import {
   DEFAULT_ORG_PROFILE,
@@ -156,6 +157,7 @@ export default function App() {
       signerTitle: profile.signerTitle,
       signerName: profile.signerName,
       contactNote: contactLine,
+      logo: profile.logo ? { ...profile.logo } : base.logo,
       updatedAt: new Date().toISOString(),
     };
   };
@@ -604,6 +606,15 @@ export default function App() {
                     onChange={(v) => updateDoc({ ...doc, issuingAgency: v })}
                   />
                 </div>
+
+                {/* Logo tiêu đề (per-document override) */}
+                <LogoControlPanel
+                  logo={doc.logo}
+                  compact
+                  onChange={(logo) =>
+                    updateDoc({ ...doc, logo, updatedAt: new Date().toISOString() })
+                  }
+                />
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="col-span-2">
