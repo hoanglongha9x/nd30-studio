@@ -55,6 +55,119 @@ export function makeTableBlock(
   };
 }
 
+export function findLineSplitBoundary(content: string, cursorPos: number): number {
+  const safeCursor = Math.max(0, Math.min(cursorPos, content.length));
+  if (safeCursor === 0) return 0;
+  if (safeCursor === content.length) return content.length;
+
+  // If already right on a newline boundary
+  if (content[safeCursor - 1] === '\n') return safeCursor;
+  if (content[safeCursor] === '\n') return safeCursor + 1;
+
+  // Snap to the end of the line where the cursor currently sits
+  const nextNl = content.indexOf('\n', safeCursor);
+  if (nextNl !== -1) return nextNl + 1;
+  return content.length;
+}
+
+/**
+ * Splits a text block at the nearest line boundary around `cursorPos`
+ * and inserts a new table block right between the before/after text segments.
+ */
+export function insertTableAtCursor(
+  blocks: ContentBlock[],
+  blockIndex: number,
+  cursorPos: number,
+  newTable?: Extract<ContentBlock, { type: 'table' }>
+): { blocks: ContentBlock[]; tableId: string } {
+  const table =
+    newTable ??
+    (makeTableBlock(
+      ['STT', 'Nội dung', 'Thời gian / Ghi chú'],
+      [
+        ['1', '', ''],
+        ['2', '', ''],
+      ]
+    ) as Extract<ContentBlock, { type: 'table' }>);
+
+  const target = blocks[blockIndex];
+  if (!target || target.type !== 'text') {
+    const next = [...blocks];
+    next.splice(blockIndex + 1, 0, table);
+    return { blocks: next, tableId: table.id };
+  }
+
+  const splitAt = findLineSplitBoundary(target.content, cursorPos);
+  const before = target.content.slice(0, splitAt).replace(/\n+$/, '');
+  const after = target.content.slice(splitAt).replace(/^\n+/, '');
+
+  const replacements: ContentBlock[] = [];
+  if (before.trim().length > 0) replacements.push(makeTextBlock(before));
+  replacements.push(table);
+  if (after.trim().length > 0) replacements.push(makeTextBlock(after));
+
+  const next = [...blocks];
+  next.splice(blockIndex, 1, ...replacements);
+  return { blocks: next, tableId: table.id };
+}
+
+/**
+ * Splits a text block into two distinct text blocks at the nearest line boundary
+ * around `cursorPos` (without merging them back together immediately).
+ */
+export function splitTextBlockAtCursor(
+  blocks: ContentBlock[],
+  blockIndex: number,
+  cursorPos: number
+): ContentBlock[] {
+  const target = blocks[blockIndex];
+  if (!target || target.type !== 'text') return blocks;
+
+  const splitAt = findLineSplitBoundary(target.content, cursorPos);
+  const before = target.content.slice(0, splitAt).replace(/\n+$/, '');
+  const after = target.content.slice(splitAt).replace(/^\n+/, '');
+  if (!before.trim() || !after.trim()) return blocks;
+
+  const next = [...blocks];
+  next.splice(blockIndex, 1, makeTextBlock(before), makeTextBlock(after));
+  return next;
+}
+
+/**
+ * Removes a block by index and normalizes adjacent text blocks back into one block.
+ */
+export function removeBlockAndNormalize(
+  blocks: ContentBlock[],
+  blockIndex: number
+): ContentBlock[] {
+  if (blocks.length <= 1) return blocks;
+  const filtered = blocks.filter((_, i) => i !== blockIndex);
+  return mergeAdjacentTextBlocks(filtered);
+}
+
+/**
+ * Moves a block from `fromIndex` to `toIndex` and normalizes adjacent text blocks.
+ */
+export function reorderBlocksAndNormalize(
+  blocks: ContentBlock[],
+  fromIndex: number,
+  toIndex: number
+): ContentBlock[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= blocks.length ||
+    toIndex >= blocks.length
+  ) {
+    return blocks;
+  }
+  const copy = [...blocks];
+  const [moved] = copy.splice(fromIndex, 1);
+  copy.splice(toIndex, 0, moved);
+  return mergeAdjacentTextBlocks(copy);
+}
+
 /**
  * Merges adjacent `text` blocks into a single multi-line block so the editor
  * stays compact and never splits consecutive lines into tiny separate boxes.

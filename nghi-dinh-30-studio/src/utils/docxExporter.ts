@@ -168,6 +168,7 @@ function buildContentTableElements(
     elements.push(
       new Paragraph({
         alignment: AlignmentType.CENTER,
+        keepNext: true, // Keep table caption glued to the table below
         spacing: { before: 140, after: 80, line: 260 },
         children: [makeRun(block.caption.trim(), { sizePt: 12, bold: true, italics: true })],
       })
@@ -494,24 +495,33 @@ export function buildDocxDocument(doc: ND30Document): Document {
     );
   }
 
-  // Body elements: interleave text paragraphs and native OOXML tables
+  // Body elements: strictly inline sequential order (no floating tables)
   const bodyElements: (Paragraph | Table)[] = [];
-  for (const block of doc.blocks) {
+  for (let bIdx = 0; bIdx < doc.blocks.length; bIdx++) {
+    const block = doc.blocks[bIdx];
     if (block.type === 'table') {
       bodyElements.push(...buildContentTableElements(block));
       continue;
     }
+
+    const nextBlock = doc.blocks[bIdx + 1];
+    const followedByTable = nextBlock?.type === 'table';
 
     const lines = block.content
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
 
-    for (const text of lines) {
+    for (let lIdx = 0; lIdx < lines.length; lIdx++) {
+      const text = lines[lIdx];
+      const isLastLineBeforeTable =
+        followedByTable && lIdx === lines.length - 1 && text.endsWith(':');
+
       if (isQD && /^QUYẾT ĐỊNH:?$/i.test(text)) {
         bodyElements.push(
           new Paragraph({
             alignment: AlignmentType.CENTER,
+            keepNext: true,
             spacing: { before: 120, after: 120, line: 280 },
             children: [makeRun('QUYẾT ĐỊNH:', { sizePt: 13, bold: true })],
           })
@@ -526,6 +536,7 @@ export function buildDocxDocument(doc: ND30Document): Document {
       bodyElements.push(
         new Paragraph({
           alignment: AlignmentType.JUSTIFIED,
+          keepNext: isLastLineBeforeTable || (followedByTable && isHeading && lIdx === lines.length - 1),
           indent: {
             firstLine:
               isHeading && /^PHẦN\s/i.test(text) ? 0 : FIRST_LINE_INDENT_TWIP,
