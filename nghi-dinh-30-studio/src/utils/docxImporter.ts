@@ -11,6 +11,8 @@ import {
   makeTableBlock,
   makeTextBlock,
   mergeAdjacentTextBlocks,
+  normalizeColumnWidths,
+  twipsToMm,
 } from './blocks.ts';
 
 export interface DocxImportResult {
@@ -94,17 +96,57 @@ function extractParagraphsFromFragment(xmlFragment: string): string[] {
 interface ParsedCell {
   lines: string[];
   align?: TableAlignment;
+  widthTwip?: number;
 }
 
-function extractRichTableMatrix(tblXml: string): ParsedCell[][] {
+interface ParsedTable {
+  rows: ParsedCell[][];
+  rowHeightsMm: number[];
+  columnWidthsPct?: number[];
+  bordered: boolean;
+}
+
+function extractRichTable(tblXml: string): ParsedTable {
+  // 1. Read <w:tblGrid><w:gridCol w:w="..."/> for column widths
+  let rawGridWidths: number[] = [];
+  const tblGridMatch = tblXml.match(/<w:tblGrid\b[^>]*>([\s\S]*?)<\/w:tblGrid>/);
+  if (tblGridMatch) {
+    for (const gm of tblGridMatch[1].matchAll(/<w:gridCol\b([^/>]*)\/?>/g)) {
+      const wAttr = getAttr(gm[1], 'w:w');
+      const w = wAttr ? parseInt(wAttr, 10) : NaN;
+      if (!isNaN(w) && w > 0) rawGridWidths.push(w);
+    }
+  }
+
+  // 2. Detect borderless table from <w:tblBorders>
+  let bordered = true;
+  const tblBordersMatch = tblXml.match(/<w:tblBorders\b[^>]*>([\s\S]*?)<\/w:tblBorders>/);
+  if (tblBordersMatch) {
+    const bXml = tblBordersMatch[1];
+    const borderVals = [...bXml.matchAll(/<w:(?:top|bottom|left|right|insideH|insideV)\b[^>]*w:val="([^"]+)"/g)].map(
+      (m) => m[1].toLowerCase()
+    );
+    if (borderVals.length > 0 && borderVals.every((v) => v === 'none' || v === 'nil')) {
+      bordered = false;
+    }
+  }
+
+  // 3. Parse rows, <w:trHeight>, and cells (<w:tcW>, <w:jc>, multiline <w:p>)
   const rows: ParsedCell[][] = [];
+  const rowHeightsMm: number[] = [];
   const trRegex = /<w:tr(?:\s[^>]*)?>([\s\S]*?)<\/w:tr>/g;
   let trMatch: RegExpExecArray | null;
   while ((trMatch = trRegex.exec(tblXml)) !== null) {
+    const trXml = trMatch[1];
+    const trHeightMatch = trXml.match(/<w:trHeight\b([^/>]*)\/?>/);
+    const trValAttr = trHeightMatch ? getAttr(trHeightMatch[1], 'w:val') : undefined;
+    const trTwip = trValAttr ? parseInt(trValAttr, 10) : 0;
+    rowHeightsMm.push(!isNaN(trTwip) && trTwip > 0 ? twipsToMm(trTwip) : 0);
+
     const cells: ParsedCell[] = [];
     const tcRegex = /<w:tc(?:\s[^>]*)?>([\s\S]*?)<\/w:tc>/g;
     let tcMatch: RegExpExecArray | null;
-    while ((tcMatch = tcRegex.exec(trMatch[1])) !== null) {
+    while ((tcMatch = tcRegex.exec(trXml)) !== null) {
       const cellXml = tcMatch[1];
       const lines = extractParagraphsFromFragment(cellXml);
       let align: TableAlignment | undefined;
@@ -115,15 +157,35 @@ function extractRichTableMatrix(tblXml: string): ParsedCell[][] {
         else if (val === 'right' || val === 'end') align = 'right';
         else if (val === 'left' || val === 'start') align = 'left';
       }
-      cells.push({ lines, align });
+      const tcWMatch = cellXml.match(/<w:tcW\b([^/>]*)\/?>/);
+      const tcWVal = tcWMatch ? getAttr(tcWMatch[1], 'w:w') : undefined;
+      const widthTwip = tcWVal ? parseInt(tcWVal, 10) : undefined;
+      cells.push({
+        lines,
+        align,
+        widthTwip: widthTwip && !isNaN(widthTwip) && widthTwip > 0 ? widthTwip : undefined,
+      });
     }
     if (cells.length > 0) rows.push(cells);
   }
-  return rows;
+
+  // Fallback column widths from first row <w:tcW> if <w:tblGrid> missing
+  if (rawGridWidths.length === 0 && rows[0]) {
+    const tcWs = rows[0].map((c) => c.widthTwip || 0);
+    if (tcWs.every((w) => w > 0)) rawGridWidths = tcWs;
+  }
+
+  const colCount = rows.length > 0 ? Math.max(...rows.map((r) => r.length)) : 0;
+  const columnWidthsPct =
+    rawGridWidths.length > 0 && colCount > 0
+      ? normalizeColumnWidths(rawGridWidths, colCount)
+      : undefined;
+
+  return { rows, rowHeightsMm, columnWidthsPct, bordered };
 }
 
 function extractTableMatrix(tblXml: string): string[][][] {
-  return extractRichTableMatrix(tblXml).map((row) => row.map((c) => c.lines));
+  return extractRichTable(tblXml).rows.map((row) => row.map((c) => c.lines));
 }
 
 interface BodyBlock {
@@ -535,7 +597,8 @@ export async function importDocxFromBuffer(
 
   blocks.forEach((block, idx) => {
     if (block.type === 'table') {
-      const richMatrix = extractRichTableMatrix(block.xml);
+      const richTable = extractRichTable(block.xml);
+      const richMatrix = richTable.rows;
       const matrix = richMatrix.map((row) => row.map((c) => c.lines));
 
       if (idx === headerTableIndex) {
@@ -621,31 +684,36 @@ export async function importDocxFromBuffer(
         return;
       }
 
-      // Real structured content table inside main body!
+      // Real structured content table inside main body (join cell paragraphs with \n!)
       if (richMatrix.length > 0) {
         contentTablesCount++;
         const colCount = Math.max(...richMatrix.map((r) => r.length));
         const headerRow = richMatrix[0];
         const headers = Array.from({ length: colCount }, (_, c) =>
-          (headerRow[c]?.lines.join(' ') || '').trim()
+          (headerRow[c]?.lines.join('\n') || '').trim()
         );
         const bodyRows = richMatrix.slice(1).map((row) =>
           Array.from({ length: colCount }, (_, c) =>
-            (row[c]?.lines.join(' ') || '').trim()
+            (row[c]?.lines.join('\n') || '').trim()
           )
         );
-        // Infer column alignment from first body row if available, otherwise from header text
         const alignments: TableAlignment[] = Array.from({ length: colCount }, (_, c) => {
           const sampleAlign = richMatrix[1]?.[c]?.align;
           return sampleAlign ?? inferColumnAlignment(headers[c]);
         });
+        const hasAnyHeight = richTable.rowHeightsMm.some((h) => h > 0);
 
         rawBodyBlocks.push(
           makeTableBlock(
             headers,
             bodyRows.length > 0 ? bodyRows : [Array(colCount).fill('')],
             pendingCaption,
-            alignments
+            alignments,
+            {
+              columnWidths: richTable.columnWidthsPct,
+              rowHeights: hasAnyHeight ? richTable.rowHeightsMm : undefined,
+              bordered: richTable.bordered,
+            }
           )
         );
         pendingCaption = undefined;

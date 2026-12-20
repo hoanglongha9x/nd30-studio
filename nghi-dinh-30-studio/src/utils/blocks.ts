@@ -30,11 +30,85 @@ export function inferColumnAlignment(header: string): TableAlignment {
   return 'left';
 }
 
+export const TWIPS_PER_MM = 56.6929;
+export const MIN_COLUMN_WIDTH_PCT = 8;
+
+export function mmToTwips(mm: number): number {
+  return Math.round(mm * 56.69);
+}
+
+export function twipsToMm(twips: number): number {
+  return +(twips / TWIPS_PER_MM).toFixed(1);
+}
+
+/**
+ * Generates equal column width percentages summing to exactly 100.
+ */
+export function evenColumnWidths(colCount: number): number[] {
+  const safe = Math.max(1, colCount);
+  const base = Math.floor((100 / safe) * 10) / 10;
+  const arr = Array.from({ length: safe }, () => base);
+  const sum = arr.reduce((a, b) => a + b, 0);
+  arr[safe - 1] = +(arr[safe - 1] + (100 - sum)).toFixed(1);
+  return arr;
+}
+
+/**
+ * Normalizes column width percentages so count matches `colCount`,
+ * every column is >= MIN_COLUMN_WIDTH_PCT (8%), and sum equals 100.
+ */
+export function normalizeColumnWidths(
+  widths: number[] | undefined,
+  colCount: number
+): number[] {
+  const safe = Math.max(1, colCount);
+  if (!widths || widths.length === 0) return evenColumnWidths(safe);
+  const minPct = safe * MIN_COLUMN_WIDTH_PCT <= 100 ? MIN_COLUMN_WIDTH_PCT : 100 / safe;
+  const raw = Array.from({ length: safe }, (_, i) => {
+    const v = widths[i];
+    return typeof v === 'number' && isFinite(v) && v > 0 ? v : 100 / safe;
+  });
+  const total = raw.reduce((a, b) => a + b, 0) || 1;
+  const scaled = raw.map((v) => Math.max(minPct, (v / total) * 100));
+  const scaledSum = scaled.reduce((a, b) => a + b, 0) || 1;
+  const out = scaled.map((v) => +((v / scaledSum) * 100).toFixed(1));
+  const diff = +(100 - out.reduce((a, b) => a + b, 0)).toFixed(1);
+  out[safe - 1] = +(out[safe - 1] + diff).toFixed(1);
+  return out;
+}
+
+/**
+ * Resizes column `colIndex` by `deltaPct` while compensating column `colIndex + 1`,
+ * keeping both columns >= minPct (8%) and preserving total sum of 100%.
+ */
+export function resizeAdjacentColumns(
+  widths: number[],
+  colIndex: number,
+  deltaPct: number,
+  minPct = MIN_COLUMN_WIDTH_PCT
+): number[] {
+  if (colIndex < 0 || colIndex >= widths.length - 1) return widths;
+  const copy = [...widths];
+  const pairSum = copy[colIndex] + copy[colIndex + 1];
+  const effectiveMin = Math.min(minPct, pairSum / 2);
+  let nextLeft = copy[colIndex] + deltaPct;
+  nextLeft = Math.max(effectiveMin, Math.min(pairSum - effectiveMin, nextLeft));
+  const nextRight = pairSum - nextLeft;
+  copy[colIndex] = +nextLeft.toFixed(1);
+  copy[colIndex + 1] = +nextRight.toFixed(1);
+  return copy;
+}
+
 export function makeTableBlock(
   headers: string[] = ['STT', 'Nội dung', 'Ghi chú'],
   rows: string[][] = [['1', '', '']],
   caption?: string,
-  alignments?: TableAlignment[]
+  alignments?: TableAlignment[],
+  options?: {
+    columnWidths?: number[];
+    rowHeights?: number[];
+    bordered?: boolean;
+  }
 ): ContentBlock {
   const colCount = Math.max(1, headers.length);
   const normHeaders = Array.from({ length: colCount }, (_, i) => headers[i] ?? '');
@@ -45,6 +119,14 @@ export function makeTableBlock(
     { length: colCount },
     (_, i) => alignments?.[i] ?? inferColumnAlignment(normHeaders[i])
   );
+  const totalRows = 1 + normRows.length;
+  const normHeights = options?.rowHeights
+    ? Array.from({ length: totalRows }, (_, i) => {
+        const h = options.rowHeights![i];
+        return typeof h === 'number' && h > 0 ? +h.toFixed(1) : 0;
+      })
+    : undefined;
+
   return {
     id: makeBlockId('tbl'),
     type: 'table',
@@ -52,6 +134,11 @@ export function makeTableBlock(
     headers: normHeaders,
     rows: normRows,
     alignments: normAligns,
+    columnWidths: options?.columnWidths
+      ? normalizeColumnWidths(options.columnWidths, colCount)
+      : undefined,
+    rowHeights: normHeights,
+    bordered: options?.bordered ?? true,
   };
 }
 
@@ -192,6 +279,9 @@ export function mergeAdjacentTextBlocks(blocks: ContentBlock[]): ContentBlock[] 
         alignments: block.alignments
           ? [...block.alignments]
           : block.headers.map(inferColumnAlignment),
+        columnWidths: block.columnWidths ? [...block.columnWidths] : undefined,
+        rowHeights: block.rowHeights ? [...block.rowHeights] : undefined,
+        bordered: block.bordered ?? true,
       });
     }
   }

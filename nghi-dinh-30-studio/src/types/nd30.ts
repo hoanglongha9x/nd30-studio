@@ -17,6 +17,12 @@ export type ContentBlock =
       headers: string[];
       rows: string[][];
       alignments?: TableAlignment[];
+      /** Column widths as percentages summing to 100 (each >= 8) */
+      columnWidths?: number[];
+      /** Minimum row heights in mm (index 0 = header row, 1..n = data rows; 0/undefined = auto) */
+      rowHeights?: number[];
+      /** Whether table borders are rendered (default true; false ideal for signature blocks) */
+      bordered?: boolean;
     };
 
 export interface DocxPhysicalMeta {

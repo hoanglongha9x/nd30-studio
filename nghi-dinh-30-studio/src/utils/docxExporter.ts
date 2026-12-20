@@ -4,6 +4,7 @@ import {
   Document,
   Footer,
   Header,
+  HeightRule,
   Packer,
   PageNumber,
   Paragraph,
@@ -18,7 +19,12 @@ import {
 } from 'docx';
 import type { ContentBlock, ND30Document, TableAlignment } from '../types/nd30.ts';
 import { formatND30Date } from './nd30Auditor.ts';
-import { inferColumnAlignment, isMajorHeadingLine } from './blocks.ts';
+import {
+  inferColumnAlignment,
+  isMajorHeadingLine,
+  mmToTwips,
+  normalizeColumnWidths,
+} from './blocks.ts';
 
 const FONT_FAMILY = 'Times New Roman';
 
@@ -144,7 +150,19 @@ function toDocxAlignment(align: TableAlignment) {
  * Computes proportional column widths summing exactly to `CONTENT_WIDTH_TWIP`
  * (STT columns narrower, main content columns wider).
  */
-function computeTableColumnWidths(headers: string[]): number[] {
+function computeTableColumnWidths(
+  headers: string[],
+  percentWidths?: number[]
+): number[] {
+  const colCount = Math.max(1, headers.length);
+  if (percentWidths && percentWidths.length > 0) {
+    const pcts = normalizeColumnWidths(percentWidths, colCount);
+    const widths = pcts.map((pct) => Math.floor((pct / 100) * CONTENT_WIDTH_TWIP));
+    const diff = CONTENT_WIDTH_TWIP - widths.reduce((a, b) => a + b, 0);
+    if (widths.length > 0) widths[widths.length - 1] += diff;
+    return widths;
+  }
+
   const weights = headers.map((raw) => {
     const h = raw.trim().toLowerCase();
     if (/^(stt|tt|số tt)$/.test(h)) return 0.7;
@@ -158,6 +176,26 @@ function computeTableColumnWidths(headers: string[]): number[] {
   const diff = CONTENT_WIDTH_TWIP - widths.reduce((a, b) => a + b, 0);
   if (widths.length > 0) widths[widths.length - 1] += diff;
   return widths;
+}
+
+function makeMultilineCellParagraphs(
+  text: string,
+  options: {
+    sizePt: number;
+    bold?: boolean;
+    alignment: (typeof AlignmentType)[keyof typeof AlignmentType];
+  }
+): Paragraph[] {
+  const lines = text.split('\n');
+  if (lines.length === 0) lines.push('');
+  return lines.map(
+    (line) =>
+      new Paragraph({
+        alignment: options.alignment,
+        spacing: { before: 0, after: 0, line: 240 },
+        children: [makeRun(line, { sizePt: options.sizePt, bold: options.bold })],
+      })
+  );
 }
 
 function buildContentTableElements(
@@ -175,59 +213,66 @@ function buildContentTableElements(
     );
   }
 
-  const colWidths = computeTableColumnWidths(block.headers);
+  const colWidths = computeTableColumnWidths(block.headers, block.columnWidths);
   const cellFontSize = block.headers.length > 5 ? 11 : 12;
+  const isBordered = block.bordered !== false;
+  const tableBorders = isBordered ? DATA_TABLE_BORDERS : NO_BORDERS;
+  const cellBorders = isBordered ? DATA_CELL_BORDERS : NO_CELL_BORDERS;
 
+  const headerHeightMm = block.rowHeights?.[0] ?? 0;
   const headerRow = new TableRow({
-    tableHeader: true, // Repeat header row when table breaks across pages
+    tableHeader: true,
     cantSplit: true,
+    height:
+      headerHeightMm > 0
+        ? { value: mmToTwips(headerHeightMm), rule: HeightRule.ATLEAST }
+        : undefined,
     children: block.headers.map(
       (header, cIdx) =>
         new TableCell({
           width: { size: colWidths[cIdx], type: WidthType.DXA },
-          borders: DATA_CELL_BORDERS,
+          borders: cellBorders,
           margins: DATA_CELL_MARGINS,
           verticalAlign: VerticalAlign.CENTER,
-          children: [
-            new Paragraph({
-              alignment: AlignmentType.CENTER,
-              spacing: { before: 0, after: 0, line: 240 },
-              children: [makeRun(header || '', { sizePt: cellFontSize, bold: true })],
-            }),
-          ],
+          children: makeMultilineCellParagraphs(header || '', {
+            sizePt: cellFontSize,
+            bold: true,
+            alignment: AlignmentType.CENTER,
+          }),
         })
     ),
   });
 
-  const dataRows = block.rows.map(
-    (row) =>
-      new TableRow({
-        cantSplit: true, // Prevent awkward row splits across pages
-        children: block.headers.map((header, cIdx) => {
-          const align = block.alignments?.[cIdx] ?? inferColumnAlignment(header);
-          return new TableCell({
-            width: { size: colWidths[cIdx], type: WidthType.DXA },
-            borders: DATA_CELL_BORDERS,
-            margins: DATA_CELL_MARGINS,
-            verticalAlign: VerticalAlign.TOP,
-            children: [
-              new Paragraph({
-                alignment: toDocxAlignment(align),
-                spacing: { before: 0, after: 0, line: 240 },
-                children: [makeRun(row[cIdx] ?? '', { sizePt: cellFontSize })],
-              }),
-            ],
-          });
-        }),
-      })
-  );
+  const dataRows = block.rows.map((row, rIdx) => {
+    const rowHeightMm = block.rowHeights?.[rIdx + 1] ?? 0;
+    return new TableRow({
+      cantSplit: true,
+      height:
+        rowHeightMm > 0
+          ? { value: mmToTwips(rowHeightMm), rule: HeightRule.ATLEAST }
+          : undefined,
+      children: block.headers.map((header, cIdx) => {
+        const align = block.alignments?.[cIdx] ?? inferColumnAlignment(header);
+        return new TableCell({
+          width: { size: colWidths[cIdx], type: WidthType.DXA },
+          borders: cellBorders,
+          margins: DATA_CELL_MARGINS,
+          verticalAlign: VerticalAlign.TOP,
+          children: makeMultilineCellParagraphs(row[cIdx] ?? '', {
+            sizePt: cellFontSize,
+            alignment: toDocxAlignment(align),
+          }),
+        });
+      }),
+    });
+  });
 
   elements.push(
     new Table({
       width: { size: CONTENT_WIDTH_TWIP, type: WidthType.DXA },
       columnWidths: colWidths,
       layout: TableLayoutType.FIXED,
-      borders: DATA_TABLE_BORDERS,
+      borders: tableBorders,
       rows: [headerRow, ...dataRows],
     }),
     new Paragraph({

@@ -1,8 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  AlignCenter,
-  AlignLeft,
-  AlignRight,
   ArrowDown,
   ArrowUp,
   Eye,
@@ -12,11 +9,9 @@ import {
   Table2,
   Trash2,
   Type,
-  X,
 } from 'lucide-react';
-import type { ContentBlock, TableAlignment } from '../types/nd30.ts';
+import type { ContentBlock } from '../types/nd30.ts';
 import {
-  inferColumnAlignment,
   insertTableAtCursor,
   makeTableBlock,
   makeTextBlock,
@@ -24,6 +19,7 @@ import {
   reorderBlocksAndNormalize,
   splitTextBlockAtCursor,
 } from '../utils/blocks.ts';
+import { TableBlockEditor } from './TableBlockEditor.tsx';
 
 interface BlockEditorProps {
   blocks: ContentBlock[];
@@ -89,8 +85,6 @@ function AutoResizeTextarea({
   );
 }
 
-const ALIGN_CYCLE: TableAlignment[] = ['left', 'center', 'right'];
-
 export function BlockEditor({
   blocks,
   onChange,
@@ -107,8 +101,8 @@ export function BlockEditor({
     const container = tableRefs.current[focusTableId];
     if (container) {
       container.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      const firstInput = container.querySelector<HTMLInputElement>('input[type="text"]');
-      firstInput?.focus();
+      const firstField = container.querySelector<HTMLTextAreaElement>('textarea');
+      firstField?.focus();
     }
     setFocusTableId(null);
   }, [focusTableId, blocks]);
@@ -125,7 +119,11 @@ export function BlockEditor({
     onChange(reorderBlocksAndNormalize(blocks, index, index + dir));
   };
 
-  const handleInsertTableHere = (blockIndex: number, blockId: string, overridePos?: number) => {
+  const handleInsertTableHere = (
+    blockIndex: number,
+    blockId: string,
+    overridePos?: number
+  ) => {
     const target = blocks[blockIndex];
     const fallback = target?.type === 'text' ? target.content.length : 0;
     const cursorPos =
@@ -140,8 +138,7 @@ export function BlockEditor({
     if (!target || target.type !== 'text') return;
     const cursorPos =
       cursorPositionsRef.current[blockId] ?? Math.floor(target.content.length / 2);
-    const next = splitTextBlockAtCursor(blocks, blockIndex, cursorPos);
-    onChange(next);
+    onChange(splitTextBlockAtCursor(blocks, blockIndex, cursorPos));
   };
 
   const appendTextBlock = () => {
@@ -179,11 +176,9 @@ export function BlockEditor({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <label className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-            Nội dung văn bản (kéo-thả hoặc ↑↓ để đổi vị trí khối · Ctrl+Shift+T chèn bảng)
-          </label>
-        </div>
+        <label className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+          Nội dung văn bản (kéo-thả hoặc ↑↓ để đổi vị trí khối · Ctrl+Shift+T chèn bảng)
+        </label>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -311,7 +306,6 @@ export function BlockEditor({
                   placeholder="Nhập nội dung văn bản... Đặt con trỏ vào dòng cần chèn rồi bấm '+ Chèn bảng tại vị trí con trỏ'."
                 />
 
-                {/* Inline quick action bar for cursor-based insertion & splitting */}
                 <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                   <button
                     type="button"
@@ -344,77 +338,18 @@ export function BlockEditor({
             );
           }
 
-          // Table block editor
-          const aligns: TableAlignment[] = block.headers.map(
-            (h, cIdx) => block.alignments?.[cIdx] ?? inferColumnAlignment(h)
-          );
-
-          const setHeader = (cIdx: number, value: string) => {
-            const headers = [...block.headers];
-            headers[cIdx] = value;
-            updateBlock(bIdx, { ...block, headers });
-          };
-
-          const setCell = (rIdx: number, cIdx: number, value: string) => {
-            const rows = block.rows.map((r, ri) =>
-              ri === rIdx ? r.map((cell, ci) => (ci === cIdx ? value : cell)) : r
-            );
-            updateBlock(bIdx, { ...block, rows });
-          };
-
-          const cycleAlign = (cIdx: number) => {
-            const current = aligns[cIdx];
-            const nextAlign =
-              ALIGN_CYCLE[(ALIGN_CYCLE.indexOf(current) + 1) % ALIGN_CYCLE.length];
-            const nextAligns = [...aligns];
-            nextAligns[cIdx] = nextAlign;
-            updateBlock(bIdx, { ...block, alignments: nextAligns });
-          };
-
-          const addRow = () => {
-            const newRow = block.headers.map((h, ci) => {
-              if (ci === 0 && /^(stt|tt)$/i.test(h.trim())) {
-                return String(block.rows.length + 1);
-              }
-              return '';
-            });
-            updateBlock(bIdx, { ...block, rows: [...block.rows, newRow] });
-          };
-
-          const removeRow = (rIdx: number) => {
-            if (block.rows.length <= 1) return;
-            updateBlock(bIdx, {
-              ...block,
-              rows: block.rows.filter((_, i) => i !== rIdx),
-            });
-          };
-
-          const addCol = () => {
-            updateBlock(bIdx, {
-              ...block,
-              headers: [...block.headers, `Cột ${block.headers.length + 1}`],
-              rows: block.rows.map((r) => [...r, '']),
-              alignments: [...aligns, 'left'],
-            });
-          };
-
-          const removeCol = (cIdx: number) => {
-            if (block.headers.length <= 1) return;
-            updateBlock(bIdx, {
-              ...block,
-              headers: block.headers.filter((_, i) => i !== cIdx),
-              rows: block.rows.map((r) => r.filter((_, i) => i !== cIdx)),
-              alignments: aligns.filter((_, i) => i !== cIdx),
-            });
-          };
-
           return (
-            <div
+            <TableBlockEditor
               key={block.id}
-              ref={(el) => {
+              block={block}
+              blockIndex={bIdx}
+              canMoveUp={canMoveUp}
+              canMoveDown={canMoveDown}
+              isDragOver={isDragOver}
+              isDragging={dragIndex === bIdx}
+              containerRef={(el) => {
                 tableRefs.current[block.id] = el;
               }}
-              draggable
               onDragStart={() => setDragIndex(bIdx)}
               onDragOver={(e) => {
                 e.preventDefault();
@@ -429,193 +364,13 @@ export function BlockEditor({
                 setDragIndex(null);
                 setDragOverIndex(null);
               }}
-              className="rounded-xl p-3 space-y-2.5 transition"
-              style={{
-                backgroundColor: 'var(--accent-soft)',
-                border: `1px solid ${isDragOver ? 'var(--accent)' : 'var(--border)'}`,
-                boxShadow: isDragOver ? '0 0 0 2px var(--accent-soft)' : undefined,
-                opacity: dragIndex === bIdx ? 0.65 : 1,
-              }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span
-                  className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide cursor-grab active:cursor-grabbing"
-                  style={{ color: 'var(--accent)' }}
-                  title="Kéo để di chuyển bảng giữa các khối"
-                >
-                  <GripVertical className="h-3.5 w-3.5" />
-                  <Table2 className="h-3.5 w-3.5" /> Bảng biểu #{bIdx + 1} ({block.rows.length}×{block.headers.length})
-                </span>
-                <div className="flex items-center gap-1">
-                  {onJumpToPreview && (
-                    <button
-                      type="button"
-                      onClick={() => onJumpToPreview(block.id)}
-                      className="rounded p-1 hover:bg-indigo-500/15 cursor-pointer"
-                      style={{ color: 'var(--accent)' }}
-                      title="Cuộn xem trước tới bảng này"
-                      aria-label="Cuộn xem trước tới bảng này"
-                    >
-                      <Eye className="h-3 w-3" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={addRow}
-                    className="rounded px-2 py-0.5 text-[10px] font-semibold cursor-pointer"
-                    style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
-                  >
-                    + Hàng
-                  </button>
-                  <button
-                    type="button"
-                    onClick={addCol}
-                    className="rounded px-2 py-0.5 text-[10px] font-semibold cursor-pointer"
-                    style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
-                  >
-                    + Cột
-                  </button>
-                  {canMoveUp && (
-                    <button
-                      type="button"
-                      onClick={() => moveBlock(bIdx, -1)}
-                      className="rounded p-1 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-                      title="Di chuyển lên"
-                    >
-                      <ArrowUp className="h-3 w-3" />
-                    </button>
-                  )}
-                  {canMoveDown && (
-                    <button
-                      type="button"
-                      onClick={() => moveBlock(bIdx, 1)}
-                      className="rounded p-1 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-                      title="Di chuyển xuống"
-                    >
-                      <ArrowDown className="h-3 w-3" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => removeBlock(bIdx)}
-                    className="rounded p-1 text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                    title="Xóa bảng (tự gộp 2 khối văn bản liền kề)"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              </div>
-
-              <input
-                type="text"
-                value={block.caption || ''}
-                onChange={(e) =>
-                  updateBlock(bIdx, { ...block, caption: e.target.value })
-                }
-                placeholder="Tiêu đề bảng (tùy chọn, VD: Bảng 1. Tiến độ triển khai)"
-                className="w-full rounded-lg px-2.5 py-1.5 text-[11px] outline-none"
-                style={{
-                  backgroundColor: 'var(--surface)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text)',
-                }}
-              />
-
-              <div
-                className="thin-scroll overflow-x-auto rounded-lg border"
-                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)' }}
-              >
-                <table className="w-max min-w-full border-collapse text-[11px]">
-                  <thead>
-                    <tr style={{ backgroundColor: 'var(--surface-subtle)' }}>
-                      {block.headers.map((h, cIdx) => {
-                        const align = aligns[cIdx];
-                        const AlignIcon =
-                          align === 'center'
-                            ? AlignCenter
-                            : align === 'right'
-                              ? AlignRight
-                              : AlignLeft;
-                        return (
-                          <th
-                            key={cIdx}
-                            className="border-b border-r p-1.5 min-w-[110px] align-top"
-                            style={{ borderColor: 'var(--border)' }}
-                          >
-                            <div className="flex items-center gap-1">
-                              <input
-                                type="text"
-                                value={h}
-                                onChange={(e) => setHeader(cIdx, e.target.value)}
-                                className="w-full bg-transparent font-bold outline-none text-center"
-                                placeholder="Tiêu đề cột"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => cycleAlign(cIdx)}
-                                className="rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10 shrink-0 cursor-pointer"
-                                title={`Căn lề cột: ${align} (bấm để đổi)`}
-                              >
-                                <AlignIcon className="h-3 w-3" />
-                              </button>
-                              {block.headers.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => removeCol(cIdx)}
-                                  className="rounded p-0.5 text-rose-500 hover:bg-rose-500/10 shrink-0 cursor-pointer"
-                                  title="Xóa cột"
-                                >
-                                  <X className="h-3 w-3" />
-                                </button>
-                              )}
-                            </div>
-                          </th>
-                        );
-                      })}
-                      <th className="border-b w-7" style={{ borderColor: 'var(--border)' }} />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {block.rows.map((row, rIdx) => (
-                      <tr key={rIdx}>
-                        {block.headers.map((_, cIdx) => (
-                          <td
-                            key={cIdx}
-                            className="border-b border-r p-1 min-w-[110px]"
-                            style={{ borderColor: 'var(--border)' }}
-                          >
-                            <input
-                              type="text"
-                              value={row[cIdx] ?? ''}
-                              onChange={(e) => setCell(rIdx, cIdx, e.target.value)}
-                              className={`w-full bg-transparent px-1 py-0.5 outline-none ${
-                                aligns[cIdx] === 'center'
-                                  ? 'text-center'
-                                  : aligns[cIdx] === 'right'
-                                    ? 'text-right'
-                                    : 'text-left'
-                              }`}
-                            />
-                          </td>
-                        ))}
-                        <td className="border-b text-center p-1" style={{ borderColor: 'var(--border)' }}>
-                          {block.rows.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => removeRow(rIdx)}
-                              className="rounded p-0.5 text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                              title="Xóa hàng"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+              onChange={(nextTbl) => updateBlock(bIdx, nextTbl)}
+              onMove={(dir) => moveBlock(bIdx, dir)}
+              onRemove={() => removeBlock(bIdx)}
+              onJumpToPreview={
+                onJumpToPreview ? () => onJumpToPreview(block.id) : undefined
+              }
+            />
           );
         })}
       </div>

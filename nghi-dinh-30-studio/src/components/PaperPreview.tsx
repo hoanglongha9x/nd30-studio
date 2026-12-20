@@ -1,6 +1,10 @@
 import type { ND30Document } from '../types/nd30.ts';
 import { formatND30Date } from '../utils/nd30Auditor.ts';
-import { inferColumnAlignment, isMajorHeadingLine } from '../utils/blocks.ts';
+import {
+  inferColumnAlignment,
+  isMajorHeadingLine,
+  normalizeColumnWidths,
+} from '../utils/blocks.ts';
 
 interface PaperPreviewProps {
   doc: ND30Document;
@@ -124,7 +128,12 @@ export function PaperPreview({
             {doc.blocks.map((block) => {
               if (block.type === 'table') {
                 const colCount = Math.max(1, block.headers.length);
+                const colWidthsPct = normalizeColumnWidths(block.columnWidths, colCount);
+                const isBordered = block.bordered !== false;
+                const borderClass = isBordered ? 'border border-black' : 'border-0';
                 const fontClass = colCount > 5 ? 'text-[10.5pt]' : 'text-[12pt]';
+                const headerH = block.rowHeights?.[0] ?? 0;
+
                 return (
                   <div
                     key={block.id}
@@ -137,15 +146,31 @@ export function PaperPreview({
                       </div>
                     )}
                     <table
-                      className={`w-full border-collapse border border-black ${fontClass} leading-[1.28]`}
-                      style={{ tableLayout: 'auto', fontFamily: '"Times New Roman", Times, serif' }}
+                      className={`w-full border-collapse ${borderClass} ${fontClass} leading-[1.28]`}
+                      style={{
+                        tableLayout: 'fixed',
+                        fontFamily: '"Times New Roman", Times, serif',
+                      }}
                     >
+                      <colgroup>
+                        {colWidthsPct.map((pct, cIdx) => (
+                          <col key={cIdx} style={{ width: `${pct}%` }} />
+                        ))}
+                      </colgroup>
                       <thead>
-                        <tr>
+                        <tr
+                          style={{
+                            height: headerH > 0 ? `${headerH}mm` : undefined,
+                          }}
+                        >
                           {block.headers.map((h, cIdx) => (
                             <th
                               key={cIdx}
-                              className="border border-black px-[6pt] py-[5pt] text-center font-bold align-middle break-words"
+                              className={`${borderClass} px-[6pt] py-[5pt] text-center font-bold align-middle break-words`}
+                              style={{
+                                whiteSpace: 'pre-line',
+                                height: headerH > 0 ? `${headerH}mm` : undefined,
+                              }}
                             >
                               {h || '\u00A0'}
                             </th>
@@ -153,28 +178,40 @@ export function PaperPreview({
                         </tr>
                       </thead>
                       <tbody>
-                        {block.rows.map((row, rIdx) => (
-                          <tr key={rIdx}>
-                            {block.headers.map((h, cIdx) => {
-                              const align =
-                                block.alignments?.[cIdx] ?? inferColumnAlignment(h);
-                              const alignClass =
-                                align === 'center'
-                                  ? 'text-center'
-                                  : align === 'right'
-                                    ? 'text-right'
-                                    : 'text-left';
-                              return (
-                                <td
-                                  key={cIdx}
-                                  className={`border border-black px-[6pt] py-[4pt] align-top break-words ${alignClass}`}
-                                >
-                                  {row[cIdx] ?? ''}
-                                </td>
-                              );
-                            })}
-                          </tr>
-                        ))}
+                        {block.rows.map((row, rIdx) => {
+                          const rowH = block.rowHeights?.[rIdx + 1] ?? 0;
+                          return (
+                            <tr
+                              key={rIdx}
+                              style={{
+                                height: rowH > 0 ? `${rowH}mm` : undefined,
+                              }}
+                            >
+                              {block.headers.map((h, cIdx) => {
+                                const align =
+                                  block.alignments?.[cIdx] ?? inferColumnAlignment(h);
+                                const alignClass =
+                                  align === 'center'
+                                    ? 'text-center'
+                                    : align === 'right'
+                                      ? 'text-right'
+                                      : 'text-left';
+                                return (
+                                  <td
+                                    key={cIdx}
+                                    className={`${borderClass} px-[6pt] py-[4pt] align-top break-words ${alignClass}`}
+                                    style={{
+                                      whiteSpace: 'pre-line',
+                                      height: rowH > 0 ? `${rowH}mm` : undefined,
+                                    }}
+                                  >
+                                    {row[cIdx] ?? ''}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
