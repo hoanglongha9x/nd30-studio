@@ -6,6 +6,19 @@ export type DocType =
   | 'quyet-dinh'
   | 'giay-moi';
 
+export type TableAlignment = 'left' | 'center' | 'right';
+
+export type ContentBlock =
+  | { id: string; type: 'text'; content: string }
+  | {
+      id: string;
+      type: 'table';
+      caption?: string;
+      headers: string[];
+      rows: string[][];
+      alignments?: TableAlignment[];
+    };
+
 export interface DocxPhysicalMeta {
   /** Page width in twips (A4 portrait ≈ 11906) */
   pageWidthTwip?: number;
@@ -62,8 +75,8 @@ export interface ND30Document {
   subject: string;
   /** Recipients (for Công văn Kính gửi) */
   recipients: string[];
-  /** Body paragraphs */
-  paragraphs: string[];
+  /** Structured body blocks: consecutive text blocks & administrative tables */
+  blocks: ContentBlock[];
   /** Nơi nhận list */
   ccList: string[];
   /** Authority prefix (e.g., "KT. HIỆU TRƯỞNG", "TM. BAN GIÁM HIỆU") */
@@ -91,6 +104,7 @@ export interface AuditItem {
     | 'ngay-thang'
     | 'trich-yeu-kinh-gui'
     | 'noi-dung'
+    | 'bang-bieu'
     | 'noi-nhan-chu-ky'
     | 'dinh-dang-vat-ly';
   categoryLabel: string;
@@ -130,14 +144,15 @@ export interface AuditResult {
 
 export interface StyleSuggestion {
   id: string;
+  /** Global index inside getParagraphLines(doc.blocks) */
   paragraphIndex: number;
   original: string;
   suggested: string;
   reason: string;
-  kind: 'colloquial' | 'spacing' | 'punctuation' | 'ending' | 'date';
+  kind: 'colloquial' | 'spacing' | 'punctuation' | 'ending' | 'date' | 'time';
 }
 
-export type AppTab = 'compose' | 'audit' | 'edit' | 'hub';
+export type AppTab = 'compose' | 'audit';
 
 export const DOC_TYPE_LABELS: Record<DocType, string> = {
   'cong-van': 'Công văn',

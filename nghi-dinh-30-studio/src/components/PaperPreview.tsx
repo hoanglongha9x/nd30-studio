@@ -1,5 +1,6 @@
-import type { ND30Document } from '../types/nd30';
-import { formatND30Date } from '../utils/nd30Auditor';
+import type { ND30Document } from '../types/nd30.ts';
+import { formatND30Date } from '../utils/nd30Auditor.ts';
+import { inferColumnAlignment, isMajorHeadingLine } from '../utils/blocks.ts';
 
 interface PaperPreviewProps {
   doc: ND30Document;
@@ -13,6 +14,7 @@ export function PaperPreview({
   scale = 1,
 }: PaperPreviewProps) {
   const isCongVan = doc.docType === 'cong-van';
+  const isQD = doc.docType === 'quyet-dinh';
   const formattedDate = formatND30Date(doc);
 
   return (
@@ -30,7 +32,6 @@ export function PaperPreview({
           transformOrigin: 'top left',
         }}
       >
-        {/* Inner content frame guide when enabled */}
         <div
           className={
             showMarginGuide
@@ -89,7 +90,7 @@ export function PaperPreview({
                   <div className="mx-auto mt-[5pt] w-[32%] border-b border-black" />
                 </div>
               )}
-              {doc.docType === 'quyet-dinh' && doc.issuerAuthority?.trim() && (
+              {isQD && doc.issuerAuthority?.trim() && (
                 <div className="mt-[12pt] text-[13pt] font-bold uppercase leading-tight">
                   {doc.issuerAuthority.trim()}
                 </div>
@@ -118,40 +119,110 @@ export function PaperPreview({
             </div>
           )}
 
-          {/* Body paragraphs */}
+          {/* Structured body blocks: text blocks & administrative tables */}
           <div className={doc.recipients.length === 0 ? 'mt-[12pt] space-y-[7pt]' : 'space-y-[7pt]'}>
-            {doc.paragraphs.map((p, idx) => {
-              const trimmed = p.trim();
-              const isQD = doc.docType === 'quyet-dinh';
-
-              if (isQD && /^QUYẾT ĐỊNH:?$/i.test(trimmed)) {
+            {doc.blocks.map((block) => {
+              if (block.type === 'table') {
+                const colCount = Math.max(1, block.headers.length);
+                const fontClass = colCount > 5 ? 'text-[10.5pt]' : 'text-[12pt]';
                 return (
-                  <p
-                    key={idx}
-                    className="my-[10pt] text-center text-[13pt] font-bold uppercase leading-[1.3]"
-                  >
-                    QUYẾT ĐỊNH:
-                  </p>
+                  <div key={block.id} className="my-[10pt] w-full overflow-hidden">
+                    {block.caption?.trim() && (
+                      <div className="mb-[4pt] text-center text-[12pt] font-bold italic">
+                        {block.caption.trim()}
+                      </div>
+                    )}
+                    <table
+                      className={`w-full border-collapse border border-black ${fontClass} leading-[1.28]`}
+                      style={{ tableLayout: 'auto', fontFamily: '"Times New Roman", Times, serif' }}
+                    >
+                      <thead>
+                        <tr>
+                          {block.headers.map((h, cIdx) => (
+                            <th
+                              key={cIdx}
+                              className="border border-black px-[6pt] py-[5pt] text-center font-bold align-middle break-words"
+                            >
+                              {h || '\u00A0'}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {block.rows.map((row, rIdx) => (
+                          <tr key={rIdx}>
+                            {block.headers.map((h, cIdx) => {
+                              const align =
+                                block.alignments?.[cIdx] ?? inferColumnAlignment(h);
+                              const alignClass =
+                                align === 'center'
+                                  ? 'text-center'
+                                  : align === 'right'
+                                    ? 'text-right'
+                                    : 'text-left';
+                              return (
+                                <td
+                                  key={cIdx}
+                                  className={`border border-black px-[6pt] py-[4pt] align-top break-words ${alignClass}`}
+                                >
+                                  {row[cIdx] ?? ''}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 );
               }
 
-              const isBasis = isQD && /^(Căn cứ|Theo đề nghị)\s+/i.test(trimmed);
-              const dieuMatch = isQD ? trimmed.match(/^(Điều\s+\d+\.)\s*([\s\S]*)$/) : null;
+              // Text block: each newline renders as a standard paragraph
+              const lines = block.content
+                .split('\n')
+                .map((l) => l.trimEnd())
+                .filter((l) => l.trim().length > 0);
 
               return (
-                <p
-                  key={idx}
-                  className={`m-0 text-justify text-[13pt] leading-[1.42] ${isBasis ? 'italic' : ''}`}
-                  style={{ textIndent: '1.27cm' }}
-                >
-                  {dieuMatch ? (
-                    <>
-                      <strong>{dieuMatch[1]}</strong> {dieuMatch[2]}
-                    </>
-                  ) : (
-                    p
-                  )}
-                </p>
+                <div key={block.id} className="space-y-[6pt]">
+                  {lines.map((rawLine, lIdx) => {
+                    const trimmed = rawLine.trim();
+                    if (isQD && /^QUYẾT ĐỊNH:?$/i.test(trimmed)) {
+                      return (
+                        <p
+                          key={lIdx}
+                          className="my-[10pt] text-center text-[13pt] font-bold uppercase leading-[1.3]"
+                        >
+                          QUYẾT ĐỊNH:
+                        </p>
+                      );
+                    }
+
+                    const isBasis = isQD && /^(Căn cứ|Theo đề nghị)\s+/i.test(trimmed);
+                    const isHeading = isMajorHeadingLine(trimmed);
+                    const dieuMatch = isQD
+                      ? trimmed.match(/^(Điều\s+\d+\.)\s*([\s\S]*)$/)
+                      : null;
+
+                    return (
+                      <p
+                        key={lIdx}
+                        className={`m-0 text-justify text-[13pt] leading-[1.42] ${
+                          isBasis ? 'italic' : ''
+                        } ${isHeading ? 'font-bold mt-[8pt]' : ''}`}
+                        style={{ textIndent: isHeading && /^PHẦN\s/i.test(trimmed) ? '0' : '1.27cm' }}
+                      >
+                        {dieuMatch ? (
+                          <>
+                            <strong>{dieuMatch[1]}</strong> {dieuMatch[2]}
+                          </>
+                        ) : (
+                          rawLine
+                        )}
+                      </p>
+                    );
+                  })}
+                </div>
               );
             })}
           </div>

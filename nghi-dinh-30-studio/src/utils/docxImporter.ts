@@ -1,5 +1,17 @@
 import JSZip from 'jszip';
-import type { DocType, DocxPhysicalMeta, ND30Document } from '../types/nd30';
+import type {
+  ContentBlock,
+  DocType,
+  DocxPhysicalMeta,
+  ND30Document,
+  TableAlignment,
+} from '../types/nd30.ts';
+import {
+  inferColumnAlignment,
+  makeTableBlock,
+  makeTextBlock,
+  mergeAdjacentTextBlocks,
+} from './blocks.ts';
 
 export interface DocxImportResult {
   doc: ND30Document;
@@ -7,7 +19,7 @@ export interface DocxImportResult {
   warnings: string[];
   stats: {
     tablesFound: number;
-    contentTablesSkipped: number;
+    contentTablesCount: number;
     paragraphsFound: number;
     hasFooterFile: boolean;
     hasHeaderFile: boolean;
@@ -32,18 +44,10 @@ function getAttr(tagAttrs: string, attrName: string): string | undefined {
   return m ? m[1] : undefined;
 }
 
-/**
- * Extracts text from a single `<w:p>` inner XML:
- * - Merges consecutive `<w:r>` runs cleanly (preserving whitespace inside `<w:t xml:space="preserve">`)
- * - Converts `<w:br/>` and `<w:cr/>` to `\n`
- * - Converts `<w:tab/>` to a single space
- * - Adds leading `- ` when `<w:numPr>` (Word automatic bullet/list) is present
- */
 function extractParagraphText(pXml: string): string {
   const hasNumPr = /<w:numPr(?:\s|>|\/)/.test(pXml);
   const parts: string[] = [];
 
-  // Process runs and line breaks in document order
   const tokenRegex =
     /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab(?:\s[^>]*)?\/>|<w:br(?:\s[^>]*)?\/>|<w:cr(?:\s[^>]*)?\/>/g;
   let match: RegExpExecArray | null;
@@ -57,7 +61,6 @@ function extractParagraphText(pXml: string): string {
     }
   }
 
-  // Merge adjacent runs without corrupting line breaks
   const rawMerged = parts.join('').replace(/\u00A0/g, ' ');
   const cleanedLines = rawMerged
     .split('\n')
@@ -82,20 +85,39 @@ function extractParagraphsFromFragment(xmlFragment: string): string[] {
   return result;
 }
 
-function extractTableMatrix(tblXml: string): string[][][] {
-  const rows: string[][][] = [];
+interface ParsedCell {
+  lines: string[];
+  align?: TableAlignment;
+}
+
+function extractRichTableMatrix(tblXml: string): ParsedCell[][] {
+  const rows: ParsedCell[][] = [];
   const trRegex = /<w:tr(?:\s[^>]*)?>([\s\S]*?)<\/w:tr>/g;
   let trMatch: RegExpExecArray | null;
   while ((trMatch = trRegex.exec(tblXml)) !== null) {
-    const cells: string[][] = [];
+    const cells: ParsedCell[] = [];
     const tcRegex = /<w:tc(?:\s[^>]*)?>([\s\S]*?)<\/w:tc>/g;
     let tcMatch: RegExpExecArray | null;
     while ((tcMatch = tcRegex.exec(trMatch[1])) !== null) {
-      cells.push(extractParagraphsFromFragment(tcMatch[1]));
+      const cellXml = tcMatch[1];
+      const lines = extractParagraphsFromFragment(cellXml);
+      let align: TableAlignment | undefined;
+      const jcMatch = cellXml.match(/<w:jc\b[^>]*w:val="([^"]+)"/i);
+      if (jcMatch) {
+        const val = jcMatch[1].toLowerCase();
+        if (val === 'center') align = 'center';
+        else if (val === 'right' || val === 'end') align = 'right';
+        else if (val === 'left' || val === 'start') align = 'left';
+      }
+      cells.push({ lines, align });
     }
     if (cells.length > 0) rows.push(cells);
   }
   return rows;
+}
+
+function extractTableMatrix(tblXml: string): string[][][] {
+  return extractRichTableMatrix(tblXml).map((row) => row.map((c) => c.lines));
 }
 
 interface BodyBlock {
@@ -180,8 +202,8 @@ function isPageFieldCentered(xml: string): boolean {
   let m: RegExpExecArray | null;
   while ((m = pRegex.exec(xml)) !== null) {
     const pXml = m[1];
-    if (hasPageField(pXml)) {
-      if (/<w:jc[^>]*w:val="center"/i.test(pXml)) return true;
+    if (hasPageField(pXml) && /<w:jc[^>]*w:val="center"/i.test(pXml)) {
+      return true;
     }
   }
   return false;
@@ -189,8 +211,7 @@ function isPageFieldCentered(xml: string): boolean {
 
 function resolveZipTarget(target: string): string {
   const cleaned = target.replace(/^\/+/, '');
-  if (cleaned.startsWith('word/')) return cleaned;
-  return `word/${cleaned}`;
+  return cleaned.startsWith('word/') ? cleaned : `word/${cleaned}`;
 }
 
 function extractMostFrequent<T extends string | number>(counts: Map<T, number>): T | undefined {
@@ -217,7 +238,6 @@ async function inspectPhysicalMeta(
   const relsFile = zip.file('word/_rels/document.xml.rels');
   const relsXml = relsFile ? await relsFile.async('string') : '';
 
-  // 1. Page size & margins & titlePg from last <w:sectPr>
   const sectMatches = [...documentXml.matchAll(/<w:sectPr(?:\s[^>]*)?>([\s\S]*?)<\/w:sectPr>/g)];
   const sectXml = sectMatches.length > 0 ? sectMatches[sectMatches.length - 1][1] : '';
 
@@ -249,7 +269,6 @@ async function inspectPhysicalMeta(
 
   const hasTitlePg = /<w:titlePg\b/.test(sectXml);
 
-  // 2. Detect fonts (`w:rFonts`) from styles.xml docDefaults + document.xml body runs
   const fontCounts = new Map<string, number>();
   const addFont = (name: string | undefined, weight = 1) => {
     if (!name) return;
@@ -258,7 +277,6 @@ async function inspectPhysicalMeta(
     fontCounts.set(trimmed, (fontCounts.get(trimmed) || 0) + weight);
   };
 
-  // docDefaults font in styles.xml (fallback weight = 1)
   const docDefaultsMatch = stylesXml.match(/<w:docDefaults>([\s\S]*?)<\/w:docDefaults>/);
   const docDefaultsXml = docDefaultsMatch ? docDefaultsMatch[1] : '';
   const defaultFontMatch = docDefaultsXml.match(/<w:rFonts\b([^/>]*)\/?>/);
@@ -271,7 +289,6 @@ async function inspectPhysicalMeta(
     );
   }
 
-  // Body runs font (higher weight per run)
   const runRegex = /<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g;
   const targetXmlForRuns =
     bodyParagraphIndices.length > 0
@@ -293,10 +310,8 @@ async function inspectPhysicalMeta(
     }
   }
 
-  // Fallback scan entire document.xml if body paragraphs had no explicit rFonts
   if (fontCounts.size === 0) {
-    const allFonts = documentXml.matchAll(/<w:rFonts\b([^/>]*)\/?>/g);
-    for (const fm of allFonts) {
+    for (const fm of documentXml.matchAll(/<w:rFonts\b([^/>]*)\/?>/g)) {
       addFont(
         getAttr(fm[1], 'w:ascii') || getAttr(fm[1], 'w:hAnsi') || getAttr(fm[1], 'w:cs'),
         1
@@ -307,7 +322,6 @@ async function inspectPhysicalMeta(
   const detectedFonts = [...fontCounts.keys()];
   const primaryFont = extractMostFrequent(fontCounts);
 
-  // 3. Detect modal body font size (`w:sz` in half-points) from body paragraphs or styles.xml docDefaults
   const sizeCounts = new Map<number, number>();
   const addSize = (val: string | undefined, weight = 1) => {
     if (!val) return;
@@ -317,15 +331,12 @@ async function inspectPhysicalMeta(
     }
   };
 
-  if (bodyParagraphIndices.length > 0) {
-    for (const i of bodyParagraphIndices) {
-      const pXml = blocks[i].xml;
-      const textLen = extractParagraphText(pXml).length;
-      if (textLen < 4) continue;
-      const szMatches = [...pXml.matchAll(/<w:sz\b([^/>]*)\/?>/g)];
-      for (const sm of szMatches) {
-        addSize(getAttr(sm[1], 'w:val'), Math.max(1, Math.min(20, Math.floor(textLen / 10))));
-      }
+  for (const i of bodyParagraphIndices) {
+    const pXml = blocks[i].xml;
+    const textLen = extractParagraphText(pXml).length;
+    if (textLen < 4) continue;
+    for (const sm of pXml.matchAll(/<w:sz\b([^/>]*)\/?>/g)) {
+      addSize(getAttr(sm[1], 'w:val'), Math.max(1, Math.min(20, Math.floor(textLen / 10))));
     }
   }
 
@@ -334,15 +345,13 @@ async function inspectPhysicalMeta(
     if (defSz) addSize(getAttr(defSz[1], 'w:val'), 1);
   }
   if (sizeCounts.size === 0) {
-    const allSz = [...documentXml.matchAll(/<w:sz\b([^/>]*)\/?>/g)];
-    for (const sm of allSz) {
+    for (const sm of documentXml.matchAll(/<w:sz\b([^/>]*)\/?>/g)) {
       addSize(getAttr(sm[1], 'w:val'), 1);
     }
   }
 
   const bodyFontSizeHalfPt = extractMostFrequent(sizeCounts);
 
-  // 4. Resolve header*.xml and footer*.xml via word/_rels/document.xml.rels
   const headerFilesChecked: string[] = [];
   const footerFilesChecked: string[] = [];
   let pageNumberInHeader = false;
@@ -364,9 +373,7 @@ async function inspectPhysicalMeta(
         const hXml = await f.async('string');
         if (hasPageField(hXml)) {
           pageNumberInHeader = true;
-          if (isPageFieldCentered(hXml)) {
-            pageNumberHeaderCentered = true;
-          }
+          if (isPageFieldCentered(hXml)) pageNumberHeaderCentered = true;
         }
       }
     } else if (/\/footer$/i.test(type)) {
@@ -374,9 +381,7 @@ async function inspectPhysicalMeta(
       if (f) {
         footerFilesChecked.push(resolved);
         const fXml = await f.async('string');
-        if (hasPageField(fXml)) {
-          pageNumberInFooter = true;
-        }
+        if (hasPageField(fXml)) pageNumberInFooter = true;
       }
     }
   }
@@ -419,11 +424,7 @@ function parseDateLine(line: string): {
   }
   const m2 = line.match(/ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})/i);
   if (m2) {
-    return {
-      day: m2[1].trim(),
-      month: m2[2].trim(),
-      year: m2[3].trim(),
-    };
+    return { day: m2[1].trim(), month: m2[2].trim(), year: m2[3].trim() };
   }
   return {};
 }
@@ -442,10 +443,6 @@ function stripLeadingDash(value: string): string {
   return value.replace(/^[-–•]\s*/, '').trim();
 }
 
-/**
- * Parses a `.docx` binary buffer directly from `word/document.xml`, `word/styles.xml`,
- * and `word/_rels/document.xml.rels` into an `ND30Document` including physical OOXML metadata.
- */
 export async function importDocxFromBuffer(
   data: ArrayBuffer | Uint8Array,
   fileName = 'van-ban.docx'
@@ -473,9 +470,10 @@ export async function importDocxFromBuffer(
   let month = '';
   let year = '';
   let docTitle = '';
+  let issuerAuthority = '';
   let subject = '';
   const recipients: string[] = [];
-  const paragraphs: string[] = [];
+  const rawBodyBlocks: ContentBlock[] = [];
   const bodyParagraphIndices: number[] = [];
   const ccList: string[] = [];
   let signerAuthority = '';
@@ -486,9 +484,9 @@ export async function importDocxFromBuffer(
   const tableBlocks = blocks.filter((b) => b.type === 'table');
   let headerTableIndex = -1;
   let footerTableIndex = -1;
-  let contentTablesSkipped = 0;
+  let contentTablesCount = 0;
 
-  // Identify Header table (must be near the top and 2 columns containing Quốc hiệu or Số:)
+  // Header table near top (2 columns mentioning Quốc hiệu or Số:)
   for (let idx = 0; idx < blocks.length; idx++) {
     const block = blocks[idx];
     if (block.type !== 'table') continue;
@@ -506,7 +504,7 @@ export async function importDocxFromBuffer(
     }
   }
 
-  // Identify Footer signature table (search from the END: last 2-column table containing Nơi nhận:)
+  // Footer signature table from the end (last 2-column table containing Nơi nhận:)
   for (let idx = blocks.length - 1; idx >= 0; idx--) {
     if (idx === headerTableIndex) continue;
     const block = blocks[idx];
@@ -520,9 +518,19 @@ export async function importDocxFromBuffer(
     }
   }
 
+  let pendingCaption: string | undefined;
+
+  const flushPendingCaptionAsText = () => {
+    if (pendingCaption) {
+      rawBodyBlocks.push(makeTextBlock(pendingCaption));
+      pendingCaption = undefined;
+    }
+  };
+
   blocks.forEach((block, idx) => {
     if (block.type === 'table') {
-      const matrix = extractTableMatrix(block.xml);
+      const richMatrix = extractRichTableMatrix(block.xml);
+      const matrix = richMatrix.map((row) => row.map((c) => c.lines));
 
       if (idx === headerTableIndex) {
         const row0 = matrix[0] || [];
@@ -566,6 +574,7 @@ export async function importDocxFromBuffer(
       }
 
       if (idx === footerTableIndex) {
+        flushPendingCaptionAsText();
         const row = matrix[0] || [];
         const left = row[0] || [];
         const right = row[1] || [];
@@ -594,9 +603,9 @@ export async function importDocxFromBuffer(
         return;
       }
 
-      // Kính gửi centered mini-table (only before body paragraphs start)
+      // Kính gửi mini-table (only before body starts)
       const flat = matrix.flat(2).join(' ');
-      if (paragraphs.length === 0 && /Kính gửi\s*:/i.test(flat) && matrix.length <= 2) {
+      if (rawBodyBlocks.length === 0 && /Kính gửi\s*:/i.test(flat) && matrix.length <= 2) {
         const allLines = matrix.flat(2).map((s) => s.trim()).filter(Boolean);
         for (const line of allLines) {
           if (/^Kính gửi\s*:?$/i.test(line)) continue;
@@ -606,18 +615,34 @@ export async function importDocxFromBuffer(
         return;
       }
 
-      // Content / data table inside main body: keep formatted row lines without breaking Header/Footer
-      contentTablesSkipped++;
-      const rowLines = matrix
-        .map((row) =>
-          row
-            .map((cell) => cell.join(' ').trim())
-            .filter(Boolean)
-            .join(' | ')
-        )
-        .filter(Boolean);
-      if (rowLines.length > 0) {
-        paragraphs.push(`[Bảng nội dung]\n${rowLines.join('\n')}`);
+      // Real structured content table inside main body!
+      if (richMatrix.length > 0) {
+        contentTablesCount++;
+        const colCount = Math.max(...richMatrix.map((r) => r.length));
+        const headerRow = richMatrix[0];
+        const headers = Array.from({ length: colCount }, (_, c) =>
+          (headerRow[c]?.lines.join(' ') || '').trim()
+        );
+        const bodyRows = richMatrix.slice(1).map((row) =>
+          Array.from({ length: colCount }, (_, c) =>
+            (row[c]?.lines.join(' ') || '').trim()
+          )
+        );
+        // Infer column alignment from first body row if available, otherwise from header text
+        const alignments: TableAlignment[] = Array.from({ length: colCount }, (_, c) => {
+          const sampleAlign = richMatrix[1]?.[c]?.align;
+          return sampleAlign ?? inferColumnAlignment(headers[c]);
+        });
+
+        rawBodyBlocks.push(
+          makeTableBlock(
+            headers,
+            bodyRows.length > 0 ? bodyRows : [Array(colCount).fill('')],
+            pendingCaption,
+            alignments
+          )
+        );
+        pendingCaption = undefined;
       }
       return;
     }
@@ -626,7 +651,6 @@ export async function importDocxFromBuffer(
     const text = extractParagraphText(block.xml);
     if (!text) return;
 
-    // Fallback detection for plain Word docs without header/footer tables
     if (!nationalMottoTop && /cộng\s+hòa\s+xã\s+hội/i.test(text)) {
       nationalMottoTop = text;
       return;
@@ -668,22 +692,44 @@ export async function importDocxFromBuffer(
     if (
       docTitle &&
       !subject &&
-      paragraphs.length === 0 &&
+      rawBodyBlocks.length === 0 &&
       recipients.length === 0 &&
       text.length < 180
     ) {
       subject = text;
       return;
     }
+    // Quyết định issuing authority line directly under title & subject
+    if (
+      docTitle === 'QUYẾT ĐỊNH' &&
+      !issuerAuthority &&
+      rawBodyBlocks.length === 0 &&
+      text === text.toUpperCase() &&
+      !/^(Căn cứ|Theo đề nghị|QUYẾT ĐỊNH)/i.test(text) &&
+      text.length < 120
+    ) {
+      issuerAuthority = text;
+      return;
+    }
     if (footerTableIndex === -1 && /^Nơi nhận\s*:/i.test(text)) {
       return;
     }
 
+    // Hold table caption paragraph to attach directly onto the immediately following table
+    if (/^Bảng\s+\d+[.:]?\s+/i.test(text) && text.length < 160) {
+      flushPendingCaptionAsText();
+      pendingCaption = text;
+      return;
+    }
+
+    flushPendingCaptionAsText();
     bodyParagraphIndices.push(idx);
-    paragraphs.push(text);
+    rawBodyBlocks.push(makeTextBlock(text));
   });
 
-  // Inspect physical OOXML metadata from document.xml, styles.xml, rels, header*.xml, footer*.xml
+  flushPendingCaptionAsText();
+  const mergedBlocks = mergeAdjacentTextBlocks(rawBodyBlocks);
+
   const physicalMeta = await inspectPhysicalMeta(
     zip,
     documentXml,
@@ -691,7 +737,6 @@ export async function importDocxFromBuffer(
     bodyParagraphIndices
   );
 
-  // Read contact note from resolved footer file(s)
   for (const footerPath of physicalMeta.footerFilesChecked) {
     const f = zip.file(footerPath);
     if (!f) continue;
@@ -707,11 +752,6 @@ export async function importDocxFromBuffer(
   if (tableBlocks.length === 0) {
     warnings.push(
       'File .docx không dùng bảng 2 cột chuẩn NĐ30 ở Header/Chữ ký — hệ thống đã tự động bóc tách văn bản thô để bạn kiểm tra và chuẩn hóa.'
-    );
-  }
-  if (contentTablesSkipped > 0) {
-    warnings.push(
-      `Phát hiện ${contentTablesSkipped} bảng biểu bên trong phần nội dung chính — đã giữ nguyên dạng dòng văn bản để không nhầm với Header/Nơi nhận.`
     );
   }
   if (!issuingAgency) {
@@ -736,9 +776,10 @@ export async function importDocxFromBuffer(
     month,
     year,
     docTitle,
+    issuerAuthority: issuerAuthority || undefined,
     subject,
     recipients,
-    paragraphs: paragraphs.length > 0 ? paragraphs : [''],
+    blocks: mergedBlocks,
     ccList,
     signerAuthority,
     signerTitle,
@@ -754,8 +795,8 @@ export async function importDocxFromBuffer(
     warnings,
     stats: {
       tablesFound: tableBlocks.length,
-      contentTablesSkipped,
-      paragraphsFound: doc.paragraphs.length,
+      contentTablesCount,
+      paragraphsFound: bodyParagraphIndices.length || mergedBlocks.filter((b) => b.type === 'text').length,
       hasFooterFile: physicalMeta.footerFilesChecked.length > 0,
       hasHeaderFile: physicalMeta.headerFilesChecked.length > 0,
     },

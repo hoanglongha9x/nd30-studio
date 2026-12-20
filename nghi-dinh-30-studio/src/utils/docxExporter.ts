@@ -16,8 +16,9 @@ import {
   WidthType,
   convertMillimetersToTwip,
 } from 'docx';
-import type { ND30Document } from '../types/nd30';
+import type { ContentBlock, ND30Document, TableAlignment } from '../types/nd30.ts';
 import { formatND30Date } from './nd30Auditor.ts';
+import { inferColumnAlignment, isMajorHeadingLine } from './blocks.ts';
 
 const FONT_FAMILY = 'Times New Roman';
 
@@ -55,6 +56,35 @@ const NO_CELL_BORDERS = {
   right: NONE_BORDER,
 };
 
+const THIN_BLACK_BORDER = {
+  style: BorderStyle.SINGLE,
+  size: 4, // 0.5pt crisp black border
+  color: '000000',
+};
+
+const DATA_TABLE_BORDERS = {
+  top: THIN_BLACK_BORDER,
+  bottom: THIN_BLACK_BORDER,
+  left: THIN_BLACK_BORDER,
+  right: THIN_BLACK_BORDER,
+  insideHorizontal: THIN_BLACK_BORDER,
+  insideVertical: THIN_BLACK_BORDER,
+};
+
+const DATA_CELL_BORDERS = {
+  top: THIN_BLACK_BORDER,
+  bottom: THIN_BLACK_BORDER,
+  left: THIN_BLACK_BORDER,
+  right: THIN_BLACK_BORDER,
+};
+
+const DATA_CELL_MARGINS = {
+  top: 80,
+  bottom: 80,
+  left: 100,
+  right: 100,
+};
+
 const ZERO_CELL_MARGINS = {
   top: 0,
   bottom: 0,
@@ -80,10 +110,6 @@ function makeRun(
   });
 }
 
-/**
- * Centered crisp horizontal rule paragraph matching Decree 30 line proportions
- * inside a table cell without relying on underscore characters.
- */
 function makeCenteredRule(sideIndentTwip: number, spaceAfterTwip = 0): Paragraph {
   return new Paragraph({
     alignment: AlignmentType.CENTER,
@@ -99,7 +125,7 @@ function makeCenteredRule(sideIndentTwip: number, spaceAfterTwip = 0): Paragraph
     border: {
       bottom: {
         style: BorderStyle.SINGLE,
-        size: 6, // 0.75pt solid black rule
+        size: 6,
         space: 1,
         color: '000000',
       },
@@ -108,19 +134,124 @@ function makeCenteredRule(sideIndentTwip: number, spaceAfterTwip = 0): Paragraph
   });
 }
 
+function toDocxAlignment(align: TableAlignment) {
+  if (align === 'center') return AlignmentType.CENTER;
+  if (align === 'right') return AlignmentType.RIGHT;
+  return AlignmentType.LEFT;
+}
+
+/**
+ * Computes proportional column widths summing exactly to `CONTENT_WIDTH_TWIP`
+ * (STT columns narrower, main content columns wider).
+ */
+function computeTableColumnWidths(headers: string[]): number[] {
+  const weights = headers.map((raw) => {
+    const h = raw.trim().toLowerCase();
+    if (/^(stt|tt|số tt)$/.test(h)) return 0.7;
+    if (/^(đvt|đơn vị tính|sl|số lượng)$/.test(h)) return 1.1;
+    if (/thời gian|ngày|mã/.test(h)) return 1.6;
+    if (/số tiền|thành tiền|kinh phí|đơn giá|dự toán|chi phí/.test(h)) return 1.8;
+    return 2.8;
+  });
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+  const widths = weights.map((w) => Math.floor((w / totalWeight) * CONTENT_WIDTH_TWIP));
+  const diff = CONTENT_WIDTH_TWIP - widths.reduce((a, b) => a + b, 0);
+  if (widths.length > 0) widths[widths.length - 1] += diff;
+  return widths;
+}
+
+function buildContentTableElements(
+  block: Extract<ContentBlock, { type: 'table' }>
+): (Paragraph | Table)[] {
+  const elements: (Paragraph | Table)[] = [];
+  if (block.caption?.trim()) {
+    elements.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 140, after: 80, line: 260 },
+        children: [makeRun(block.caption.trim(), { sizePt: 12, bold: true, italics: true })],
+      })
+    );
+  }
+
+  const colWidths = computeTableColumnWidths(block.headers);
+  const cellFontSize = block.headers.length > 5 ? 11 : 12;
+
+  const headerRow = new TableRow({
+    tableHeader: true, // Repeat header row when table breaks across pages
+    cantSplit: true,
+    children: block.headers.map(
+      (header, cIdx) =>
+        new TableCell({
+          width: { size: colWidths[cIdx], type: WidthType.DXA },
+          borders: DATA_CELL_BORDERS,
+          margins: DATA_CELL_MARGINS,
+          verticalAlign: VerticalAlign.CENTER,
+          children: [
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: { before: 0, after: 0, line: 240 },
+              children: [makeRun(header || '', { sizePt: cellFontSize, bold: true })],
+            }),
+          ],
+        })
+    ),
+  });
+
+  const dataRows = block.rows.map(
+    (row) =>
+      new TableRow({
+        cantSplit: true, // Prevent awkward row splits across pages
+        children: block.headers.map((header, cIdx) => {
+          const align = block.alignments?.[cIdx] ?? inferColumnAlignment(header);
+          return new TableCell({
+            width: { size: colWidths[cIdx], type: WidthType.DXA },
+            borders: DATA_CELL_BORDERS,
+            margins: DATA_CELL_MARGINS,
+            verticalAlign: VerticalAlign.TOP,
+            children: [
+              new Paragraph({
+                alignment: toDocxAlignment(align),
+                spacing: { before: 0, after: 0, line: 240 },
+                children: [makeRun(row[cIdx] ?? '', { sizePt: cellFontSize })],
+              }),
+            ],
+          });
+        }),
+      })
+  );
+
+  elements.push(
+    new Table({
+      width: { size: CONTENT_WIDTH_TWIP, type: WidthType.DXA },
+      columnWidths: colWidths,
+      layout: TableLayoutType.FIXED,
+      borders: DATA_TABLE_BORDERS,
+      rows: [headerRow, ...dataRows],
+    }),
+    new Paragraph({
+      spacing: { before: 0, after: 100, line: 100 },
+      children: [makeRun('', { sizePt: 4 })],
+    })
+  );
+
+  return elements;
+}
+
 /**
  * Builds an OOXML Document compliant with Appendix I of Decree 30/2020/NĐ-CP.
- * Exported directly so both browser download (`exportDocx`) and Node XML verification tests can reuse it.
+ * Supports real structured administrative tables (`tableHeader: true`, `cantSplit: true`),
+ * bold major section headings (`I.`, `II.`, `PHẦN`, `MỤC`), and Quyết định rules.
  */
 export function buildDocxDocument(doc: ND30Document): Document {
   const isCongVan = doc.docType === 'cong-van';
-  const leftColWidth = Math.round(CONTENT_WIDTH_TWIP * 0.43); // ~4023 twips
-  const rightColWidth = CONTENT_WIDTH_TWIP - leftColWidth; // ~5332 twips
+  const isQD = doc.docType === 'quyet-dinh';
+  const leftColWidth = Math.round(CONTENT_WIDTH_TWIP * 0.43);
+  const rightColWidth = CONTENT_WIDTH_TWIP - leftColWidth;
 
-  const footerLeftWidth = Math.round(CONTENT_WIDTH_TWIP * 0.48); // ~4490 twips
-  const footerRightWidth = CONTENT_WIDTH_TWIP - footerLeftWidth; // ~4865 twips
+  const footerLeftWidth = Math.round(CONTENT_WIDTH_TWIP * 0.48);
+  const footerRightWidth = CONTENT_WIDTH_TWIP - footerLeftWidth;
 
-  // Header 2-column borderless table (Cơ quan ban hành | Quốc hiệu & Tiêu ngữ, then Số/Trích yếu | Địa danh ngày tháng)
   const headerTable = new Table({
     width: { size: CONTENT_WIDTH_TWIP, type: WidthType.DXA },
     columnWidths: [leftColWidth, rightColWidth],
@@ -152,7 +283,6 @@ export function buildDocxDocument(doc: ND30Document): Document {
                   }),
                 ],
               }),
-              // Decree 30 rule under issuing agency: ~1/3 to 1/2 width of agency name
               makeCenteredRule(Math.round(leftColWidth * 0.28), 80),
             ],
           }),
@@ -185,7 +315,6 @@ export function buildDocxDocument(doc: ND30Document): Document {
                   ),
                 ],
               }),
-              // Decree 30 rule under Tiêu ngữ: equal to text width (~60% of 57% col = ~3200 twips)
               makeCenteredRule(Math.round(rightColWidth * 0.19), 80),
             ],
           }),
@@ -235,7 +364,6 @@ export function buildDocxDocument(doc: ND30Document): Document {
     ],
   });
 
-  // Optional title block for non-Công văn documents (Thông báo, Tờ trình, Quyết định, Giấy mời)
   const titleBlock: Paragraph[] = !isCongVan
     ? [
         new Paragraph({
@@ -257,11 +385,11 @@ export function buildDocxDocument(doc: ND30Document): Document {
               }),
               makeCenteredRule(
                 Math.round(CONTENT_WIDTH_TWIP * 0.34),
-                doc.docType === 'quyet-dinh' && doc.issuerAuthority?.trim() ? 140 : 200
+                isQD && doc.issuerAuthority?.trim() ? 140 : 200
               ),
             ]
           : []),
-        ...(doc.docType === 'quyet-dinh' && doc.issuerAuthority?.trim()
+        ...(isQD && doc.issuerAuthority?.trim()
           ? [
               new Paragraph({
                 alignment: AlignmentType.CENTER,
@@ -291,8 +419,8 @@ export function buildDocxDocument(doc: ND30Document): Document {
       })
     );
   } else if (recipients.length > 1) {
-    const labelCol = 1600; // ~28mm
-    const listCol = 4200; // ~74mm
+    const labelCol = 1600;
+    const listCol = 4200;
     const spacerLeft = Math.round((CONTENT_WIDTH_TWIP - labelCol - listCol) / 2);
     const spacerRight = CONTENT_WIDTH_TWIP - spacerLeft - labelCol - listCol;
 
@@ -366,48 +494,59 @@ export function buildDocxDocument(doc: ND30Document): Document {
     );
   }
 
-  // Body paragraphs: 1.27cm first-line indent, 6pt spacing after, justified
-  // Special Decree 30 rules for Quyết định (italic Căn cứ/Theo đề nghị, centered bold QUYẾT ĐỊNH:, bold Điều <n>.)
-  const isQD = doc.docType === 'quyet-dinh';
-  const bodyParagraphs = doc.paragraphs
-    .map((p) => p.trim())
-    .filter(Boolean)
-    .map((text) => {
+  // Body elements: interleave text paragraphs and native OOXML tables
+  const bodyElements: (Paragraph | Table)[] = [];
+  for (const block of doc.blocks) {
+    if (block.type === 'table') {
+      bodyElements.push(...buildContentTableElements(block));
+      continue;
+    }
+
+    const lines = block.content
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    for (const text of lines) {
       if (isQD && /^QUYẾT ĐỊNH:?$/i.test(text)) {
-        return new Paragraph({
-          alignment: AlignmentType.CENTER,
-          spacing: {
-            before: 120,
-            after: 120,
-            line: 280,
-          },
-          children: [makeRun('QUYẾT ĐỊNH:', { sizePt: 13, bold: true })],
-        });
+        bodyElements.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { before: 120, after: 120, line: 280 },
+            children: [makeRun('QUYẾT ĐỊNH:', { sizePt: 13, bold: true })],
+          })
+        );
+        continue;
       }
 
       const isBasis = isQD && /^(Căn cứ|Theo đề nghị)\s+/i.test(text);
+      const isHeading = isMajorHeadingLine(text);
       const dieuMatch = isQD ? text.match(/^(Điều\s+\d+\.)\s*([\s\S]*)$/) : null;
 
-      return new Paragraph({
-        alignment: AlignmentType.JUSTIFIED,
-        indent: {
-          firstLine: FIRST_LINE_INDENT_TWIP, // 1.27cm = 720 twips
-        },
-        spacing: {
-          before: 0,
-          after: PARA_SPACING_AFTER_TWIP, // 6pt = 120 twips
-          line: 300, // 1.25x comfortable Decree 30 line spacing
-        },
-        children: dieuMatch
-          ? [
-              makeRun(dieuMatch[1], { sizePt: 13, bold: true }),
-              makeRun(dieuMatch[2] ? ` ${dieuMatch[2]}` : '', { sizePt: 13 }),
-            ]
-          : [makeRun(text, { sizePt: 13, italics: isBasis })],
-      });
-    });
+      bodyElements.push(
+        new Paragraph({
+          alignment: AlignmentType.JUSTIFIED,
+          indent: {
+            firstLine:
+              isHeading && /^PHẦN\s/i.test(text) ? 0 : FIRST_LINE_INDENT_TWIP,
+          },
+          spacing: {
+            before: isHeading ? 120 : 0,
+            after: PARA_SPACING_AFTER_TWIP,
+            line: 300,
+          },
+          children: dieuMatch
+            ? [
+                makeRun(dieuMatch[1], { sizePt: 13, bold: true }),
+                makeRun(dieuMatch[2] ? ` ${dieuMatch[2]}` : '', { sizePt: 13 }),
+              ]
+            : [makeRun(text, { sizePt: 13, italics: isBasis, bold: isHeading })],
+        })
+      );
+    }
+  }
 
-  // Footer block: 2-column borderless table (Nơi nhận | Chữ ký với 5 dòng trống đóng dấu)
+  // Footer signature block: 2-column borderless table (Nơi nhận | Chữ ký với 5 dòng trống)
   const ccItems = doc.ccList.map((c) => c.trim()).filter(Boolean);
   const blankSignatureLines: Paragraph[] = Array.from({ length: 5 }).map(
     () =>
@@ -425,8 +564,8 @@ export function buildDocxDocument(doc: ND30Document): Document {
     borders: NO_BORDERS,
     rows: [
       new TableRow({
+        cantSplit: true,
         children: [
-          // Left column: Nơi nhận (heading 12pt bold italic, items 11pt)
           new TableCell({
             width: { size: footerLeftWidth, type: WidthType.DXA },
             borders: NO_CELL_BORDERS,
@@ -454,7 +593,6 @@ export function buildDocxDocument(doc: ND30Document): Document {
               ),
             ],
           }),
-          // Right column: Quyền hạn ký + Chức vụ + 5 dòng trống đóng dấu + Họ tên người ký
           new TableCell({
             width: { size: footerRightWidth, type: WidthType.DXA },
             borders: NO_CELL_BORDERS,
@@ -513,7 +651,7 @@ export function buildDocxDocument(doc: ND30Document): Document {
           new TextRun({
             children: [PageNumber.CURRENT],
             font: FONT_FAMILY,
-            size: 26, // 13pt
+            size: 26,
             color: '000000',
           }),
         ],
@@ -530,7 +668,6 @@ export function buildDocxDocument(doc: ND30Document): Document {
     ],
   });
 
-  // Page footer contact note (matching bottom line in the sample PDF)
   const makeContactFooter = () =>
     new Footer({
       children: [
@@ -553,14 +690,13 @@ export function buildDocxDocument(doc: ND30Document): Document {
   return new Document({
     creator: 'ND30 Studio',
     title: `${doc.docNumber} - ${doc.subject}`,
-    description:
-      'Văn bản hành chính chuẩn Phụ lục I Nghị định 30/2020/NĐ-CP',
+    description: 'Văn bản hành chính chuẩn Phụ lục I Nghị định 30/2020/NĐ-CP',
     styles: {
       default: {
         document: {
           run: {
             font: FONT_FAMILY,
-            size: 26, // 13pt
+            size: 26,
             color: '000000',
           },
           paragraph: {
@@ -574,7 +710,7 @@ export function buildDocxDocument(doc: ND30Document): Document {
     sections: [
       {
         properties: {
-          titlePage: true, // <w:titlePg/>: hide page number on page 1 per Decree 30
+          titlePage: true,
           page: {
             size: {
               width: A4_WIDTH_TWIP,
@@ -601,7 +737,7 @@ export function buildDocxDocument(doc: ND30Document): Document {
           headerTable,
           ...titleBlock,
           ...recipientElements,
-          ...bodyParagraphs,
+          ...bodyElements,
           new Paragraph({
             spacing: { before: 160, after: 0, line: 100 },
             children: [makeRun('', { sizePt: 4 })],
@@ -613,9 +749,6 @@ export function buildDocxDocument(doc: ND30Document): Document {
   });
 }
 
-/**
- * Generates and downloads a real OOXML `.docx` file in the browser.
- */
 export async function exportDocx(doc: ND30Document): Promise<void> {
   const wordDoc = buildDocxDocument(doc);
   const blob = await Packer.toBlob(wordDoc);

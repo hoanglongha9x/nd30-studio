@@ -1,7 +1,7 @@
-import type { ND30Document } from '../types/nd30';
+import type { ND30Document } from '../types/nd30.ts';
 
 /**
- * Exact sample official letter extracted from the user's attached PDF
+ * Sample official letter extracted from the reference PDF
  * (Số: 05/THPTMH-VP — Trường THPT Mẫu Minh Họa, Gia Lai)
  */
 export const SAMPLE_CONG_VAN_DOC: ND30Document = {
@@ -19,17 +19,19 @@ export const SAMPLE_CONG_VAN_DOC: ND30Document = {
   docTitle: '',
   subject: 'V/v tổ chức tập huấn nghiệp vụ công tác văn thư năm 2026',
   recipients: ['Các tổ chuyên môn;', 'Văn phòng nhà trường.'],
-  paragraphs: [
-    'Thực hiện kế hoạch công tác năm học 2025 - 2026, Trường THPT Mẫu Minh Họa đề nghị các bộ phận triển khai rà soát và cử nhân sự tham dự tập huấn nghiệp vụ soạn thảo văn bản hành chính theo Nghị định số 30/2020/NĐ-CP.',
-    'Mỗi tổ chuyên môn cử 01 giáo viên kiêm nhiệm công tác thư ký tham dự buổi tập huấn vào lúc 08 giờ 00 phút ngày 12 tháng 3 năm 2026 tại Phòng họp A, khu hiệu bộ.',
-    'Danh sách nhân sự tham dự đề nghị các tổ trưởng gửi về Văn phòng nhà trường (qua thư điện tử vanphong@donvi-mau.edu.vn) trước 16 giờ 00 phút ngày 09 tháng 3 năm 2026 để tổng hợp, bố trí tài liệu.',
-    'Đề nghị các tổ chuyên môn và Văn phòng nhà trường phối hợp thực hiện đúng thời gian quy định./.',
+  blocks: [
+    {
+      id: 'txt-cv-1',
+      type: 'text',
+      content: [
+        'Thực hiện kế hoạch công tác năm học 2025 - 2026, Trường THPT Mẫu Minh Họa đề nghị các bộ phận triển khai rà soát và cử nhân sự tham dự tập huấn nghiệp vụ soạn thảo văn bản hành chính theo Nghị định số 30/2020/NĐ-CP.',
+        'Mỗi tổ chuyên môn cử 01 giáo viên kiêm nhiệm công tác thư ký tham dự buổi tập huấn vào lúc 08 giờ 00 phút ngày 12 tháng 3 năm 2026 tại Phòng họp A, khu hiệu bộ.',
+        'Danh sách nhân sự tham dự đề nghị các tổ trưởng gửi về Văn phòng nhà trường (qua thư điện tử vanphong@donvi-mau.edu.vn) trước 16 giờ 00 phút ngày 09 tháng 3 năm 2026 để tổng hợp, bố trí tài liệu.',
+        'Đề nghị các tổ chuyên môn và Văn phòng nhà trường phối hợp thực hiện đúng thời gian quy định./.',
+      ].join('\n'),
+    },
   ],
-  ccList: [
-    'Như trên;',
-    'Ban Giám hiệu (để b/c);',
-    'Lưu: VT, VP.',
-  ],
+  ccList: ['Như trên;', 'Ban Giám hiệu (để b/c);', 'Lưu: VT, VP.'],
   signerAuthority: 'KT. HIỆU TRƯỞNG',
   signerTitle: 'PHÓ HIỆU TRƯỞNG',
   signerName: 'Nguyễn Văn An',
@@ -45,8 +47,8 @@ export const PRESET_TEMPLATES: {
 }[] = [
   {
     id: 'tpl-cong-van-mau',
-    label: 'Công văn mẫu (PDF gốc)',
-    description: 'Đúng nguyên mẫu công văn 05/THPTMH-VP bạn đã gửi.',
+    label: 'Công văn mẫu',
+    description: 'Nguyên mẫu công văn 05/THPTMH-VP chuẩn Nghị định 30/2020/NĐ-CP.',
     doc: {
       docType: SAMPLE_CONG_VAN_DOC.docType,
       nationalMottoTop: SAMPLE_CONG_VAN_DOC.nationalMottoTop,
@@ -61,7 +63,9 @@ export const PRESET_TEMPLATES: {
       docTitle: '',
       subject: SAMPLE_CONG_VAN_DOC.subject,
       recipients: [...SAMPLE_CONG_VAN_DOC.recipients],
-      paragraphs: [...SAMPLE_CONG_VAN_DOC.paragraphs],
+      blocks: SAMPLE_CONG_VAN_DOC.blocks.map((b) =>
+        b.type === 'text' ? { ...b } : { ...b, headers: [...b.headers], rows: b.rows.map((r) => [...r]) }
+      ),
       ccList: [...SAMPLE_CONG_VAN_DOC.ccList],
       signerAuthority: SAMPLE_CONG_VAN_DOC.signerAuthority,
       signerTitle: SAMPLE_CONG_VAN_DOC.signerTitle,
@@ -71,7 +75,7 @@ export const PRESET_TEMPLATES: {
   },
   {
     id: 'tpl-thong-bao',
-    label: 'Thông báo nhà trường',
+    label: 'Thông báo',
     description: 'Mẫu Thông báo lịch họp, lịch thi hoặc kế hoạch chung.',
     doc: {
       docType: 'thong-bao',
@@ -87,18 +91,20 @@ export const PRESET_TEMPLATES: {
       docTitle: 'THÔNG BÁO',
       subject: 'Về việc tổ chức kiểm tra giữa học kỳ II năm học 2025 - 2026',
       recipients: [],
-      paragraphs: [
-        'Căn cứ kế hoạch thời gian năm học 2025 - 2026 của Trường THPT Mẫu Minh Họa, Ban Giám hiệu nhà trường thông báo lịch tổ chức kiểm tra giữa học kỳ II như sau:',
-        '1. Thời gian thực hiện: Từ ngày 23 tháng 3 năm 2026 đến hết ngày 28 tháng 3 năm 2026.',
-        '2. Đối tượng tham dự: Toàn thể học sinh khối 10, khối 11 và khối 12.',
-        '3. Tổ chức thực hiện: Các tổ chuyên môn hoàn thiện đề kiểm tra, ma trận đề và đáp án gửi về Phòng Đào tạo trước 16 giờ 00 phút ngày 16 tháng 3 năm 2026.',
-        'Đề nghị giáo viên chủ nhiệm, các tổ chuyên môn và học sinh toàn trường nghiêm túc triển khai thực hiện./.',
+      blocks: [
+        {
+          id: 'txt-tb-1',
+          type: 'text',
+          content: [
+            'Căn cứ kế hoạch thời gian năm học 2025 - 2026 của Trường THPT Mẫu Minh Họa, Ban Giám hiệu nhà trường thông báo lịch tổ chức kiểm tra giữa học kỳ II như sau:',
+            '1. Thời gian thực hiện: Từ ngày 23 tháng 3 năm 2026 đến hết ngày 28 tháng 3 năm 2026.',
+            '2. Đối tượng tham dự: Toàn thể học sinh khối 10, khối 11 và khối 12.',
+            '3. Tổ chức thực hiện: Các tổ chuyên môn hoàn thiện đề kiểm tra, ma trận đề và đáp án gửi về Phòng Đào tạo trước 16 giờ 00 phút ngày 16 tháng 3 năm 2026.',
+            'Đề nghị giáo viên chủ nhiệm, các tổ chuyên môn và học sinh toàn trường nghiêm túc triển khai thực hiện./.',
+          ].join('\n'),
+        },
       ],
-      ccList: [
-        'Ban Giám hiệu;',
-        'Các tổ chuyên môn;',
-        'Lưu: VT, ĐT.',
-      ],
+      ccList: ['Ban Giám hiệu;', 'Các tổ chuyên môn;', 'Lưu: VT, ĐT.'],
       signerAuthority: '',
       signerTitle: 'HIỆU TRƯỞNG',
       signerName: 'Trần Minh Quân',
@@ -107,7 +113,7 @@ export const PRESET_TEMPLATES: {
   },
   {
     id: 'tpl-to-trinh',
-    label: 'Tờ trình xin phê duyệt',
+    label: 'Tờ trình',
     description: 'Mẫu Tờ trình đề xuất kinh phí, trang thiết bị hoặc kế hoạch.',
     doc: {
       docType: 'to-trinh',
@@ -123,17 +129,19 @@ export const PRESET_TEMPLATES: {
       docTitle: 'TỜ TRÌNH',
       subject: 'Về việc phê duyệt kế hoạch mua sắm thiết bị chuyển đổi số văn thư năm 2026',
       recipients: ['Sở Giáo dục và Đào tạo tỉnh Gia Lai.'],
-      paragraphs: [
-        'Thực hiện nhiệm vụ đẩy mạnh chuyển đổi số trong quản lý giáo dục năm học 2025 - 2026, Trường THPT Mẫu Minh Họa kính trình Sở Giáo dục và Đào tạo xem xét, phê duyệt kế hoạch mua sắm thiết bị phục vụ công tác văn thư lưu trữ điện tử.',
-        'Tổng dự toán kinh phí đề xuất là 120.000.000 đồng (bằng chữ: Một trăm hai mươi triệu đồng chẵn) từ nguồn kinh phí sự nghiệp giáo dục năm 2026.',
-        'Danh mục thiết bị chi tiết và báo giá đính kèm theo Phụ lục của Tờ trình này.',
-        'Kính trình Sở Giáo dục và Đào tạo xem xét, quyết định./.',
+      blocks: [
+        {
+          id: 'txt-ttr-1',
+          type: 'text',
+          content: [
+            'Thực hiện nhiệm vụ đẩy mạnh chuyển đổi số trong quản lý giáo dục năm học 2025 - 2026, Trường THPT Mẫu Minh Họa kính trình Sở Giáo dục và Đào tạo xem xét, phê duyệt kế hoạch mua sắm thiết bị phục vụ công tác văn thư lưu trữ điện tử.',
+            'Tổng dự toán kinh phí đề xuất là 120.000.000 đồng (bằng chữ: Một trăm hai mươi triệu đồng chẵn) từ nguồn kinh phí sự nghiệp giáo dục năm 2026.',
+            'Danh mục thiết bị chi tiết và báo giá đính kèm theo Phụ lục của Tờ trình này.',
+            'Kính trình Sở Giáo dục và Đào tạo xem xét, quyết định./.',
+          ].join('\n'),
+        },
       ],
-      ccList: [
-        'Như trên;',
-        'Phòng Kế hoạch - Tài chính;',
-        'Lưu: VT, VP.',
-      ],
+      ccList: ['Như trên;', 'Phòng Kế hoạch - Tài chính;', 'Lưu: VT, VP.'],
       signerAuthority: '',
       signerTitle: 'HIỆU TRƯỞNG',
       signerName: 'Trần Minh Quân',
@@ -142,8 +150,8 @@ export const PRESET_TEMPLATES: {
   },
   {
     id: 'tpl-ke-hoach',
-    label: 'Kế hoạch năm học / chuyên đề',
-    description: 'Mẫu Kế hoạch chuẩn thể thức (Số: .../KH-CQBH, không có V/v).',
+    label: 'Kế hoạch (kèm bảng)',
+    description: 'Mẫu Kế hoạch chuẩn thể thức có 2 bảng biểu (tiến độ & dự toán) xen kẽ nội dung.',
     doc: {
       docType: 'ke-hoach',
       nationalMottoTop: 'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM',
@@ -158,17 +166,54 @@ export const PRESET_TEMPLATES: {
       docTitle: 'KẾ HOẠCH',
       subject: 'Tổ chức tập huấn nghiệp vụ công tác văn thư, lưu trữ năm học 2025 - 2026',
       recipients: [],
-      paragraphs: [
-        'Căn cứ Nghị định số 30/2020/NĐ-CP ngày 05 tháng 3 năm 2020 của Chính phủ về công tác văn thư, Trường THPT Mẫu Minh Họa ban hành kế hoạch tổ chức tập huấn nghiệp vụ công tác văn thư, lưu trữ như sau:',
-        'I. MỤC ĐÍCH, YÊU CẦU: Nâng cao kỹ năng soạn thảo, kiểm tra và ban hành văn bản hành chính đúng thể thức tại các tổ chuyên môn và bộ phận văn phòng.',
-        'II. THỜI GIAN, ĐỊA ĐIỂM: Từ 08 giờ 00 phút ngày 25 tháng 3 năm 2026 tại Hội trường A, khu hiệu bộ.',
-        'III. TỔ CHỨC THỰC HIỆN: Văn phòng nhà trường chủ trì chuẩn bị tài liệu; các tổ chuyên môn cử đại diện tham dự đầy đủ, đúng giờ./.',
+      blocks: [
+        {
+          id: 'txt-kh-1',
+          type: 'text',
+          content: [
+            'Căn cứ Nghị định số 30/2020/NĐ-CP ngày 05 tháng 3 năm 2020 của Chính phủ về công tác văn thư, Trường THPT Mẫu Minh Họa ban hành kế hoạch tổ chức tập huấn nghiệp vụ công tác văn thư, lưu trữ như sau:',
+            'I. MỤC ĐÍCH, YÊU CẦU',
+            'Nâng cao kỹ năng soạn thảo, kiểm tra và ban hành văn bản hành chính đúng thể thức tại các tổ chuyên môn và bộ phận văn phòng.',
+            'II. LỊCH TRÌNH TRIỂN KHAI',
+          ].join('\n'),
+        },
+        {
+          id: 'tbl-kh-1',
+          type: 'table',
+          caption: 'Bảng 1. Tiến độ tổ chức tập huấn',
+          headers: ['STT', 'Nội dung chuyên đề', 'Thời gian', 'Đơn vị phụ trách'],
+          rows: [
+            ['1', 'Thể thức văn bản theo Nghị định số 30/2020/NĐ-CP', '08 giờ 00 phút', 'Văn phòng nhà trường'],
+            ['2', 'Thực hành chuẩn hóa công văn, quyết định và kế hoạch', '09 giờ 30 phút', 'Các tổ chuyên môn'],
+          ],
+          alignments: ['center', 'left', 'center', 'left'],
+        },
+        {
+          id: 'txt-kh-2',
+          type: 'text',
+          content: 'III. DỰ TOÁN KINH PHÍ THỰC HIỆN',
+        },
+        {
+          id: 'tbl-kh-2',
+          type: 'table',
+          caption: 'Bảng 2. Dự toán kinh phí dự kiến',
+          headers: ['STT', 'Khoản mục chi', 'Đơn vị tính', 'Thành tiền (VNĐ)'],
+          rows: [
+            ['1', 'In ấn tài liệu hướng dẫn nghiệp vụ', 'Bộ', '3.500.000'],
+            ['2', 'Hội trường, nước uống đại biểu', 'Buổi', '1.500.000'],
+          ],
+          alignments: ['center', 'left', 'center', 'right'],
+        },
+        {
+          id: 'txt-kh-3',
+          type: 'text',
+          content: [
+            'IV. TỔ CHỨC THỰC HIỆN',
+            'Văn phòng nhà trường chủ trì chuẩn bị tài liệu; các tổ chuyên môn cử đại diện tham dự đầy đủ, đúng giờ./.',
+          ].join('\n'),
+        },
       ],
-      ccList: [
-        'Ban Giám hiệu (để chỉ đạo);',
-        'Các tổ chuyên môn;',
-        'Lưu: VT, VP.',
-      ],
+      ccList: ['Ban Giám hiệu (để chỉ đạo);', 'Các tổ chuyên môn;', 'Lưu: VT, VP.'],
       signerAuthority: 'KT. HIỆU TRƯỞNG',
       signerTitle: 'PHÓ HIỆU TRƯỞNG',
       signerName: 'Nguyễn Văn An',
@@ -177,8 +222,8 @@ export const PRESET_TEMPLATES: {
   },
   {
     id: 'tpl-quyet-dinh',
-    label: 'Quyết định ban hành / thành lập',
-    description: 'Mẫu Quyết định chuẩn thể thức (Số: .../QĐ-CQBH, không có V/v).',
+    label: 'Quyết định',
+    description: 'Mẫu Quyết định chuẩn thể thức (thẩm quyền ban hành, Căn cứ nghiêng, Điều đậm).',
     doc: {
       docType: 'quyet-dinh',
       nationalMottoTop: 'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM',
@@ -194,20 +239,22 @@ export const PRESET_TEMPLATES: {
       issuerAuthority: 'HIỆU TRƯỞNG TRƯỜNG THPT MẪU MINH HỌA',
       subject: 'Về việc thành lập Tổ công tác chuẩn hóa văn bản hành chính năm 2026',
       recipients: [],
-      paragraphs: [
-        'Căn cứ Điều lệ trường trung học cơ sở, trường trung học phổ thông và trường phổ thông có nhiều cấp học;',
-        'Căn cứ Nghị định số 30/2020/NĐ-CP ngày 05 tháng 3 năm 2020 của Chính phủ về công tác văn thư;',
-        'Theo đề nghị của Chánh Văn phòng nhà trường,',
-        'QUYẾT ĐỊNH:',
-        'Điều 1. Thành lập Tổ công tác chuẩn hóa văn bản hành chính năm 2026 của Trường THPT Mẫu Minh Họa gồm các ông, bà có tên trong danh sách đính kèm.',
-        'Điều 2. Tổ công tác có nhiệm vụ rà soát, hướng dẫn và kiểm tra thể thức văn bản hành chính trước khi trình Ban Giám hiệu ký ban hành.',
-        'Điều 3. Quyết định này có hiệu lực kể từ ngày ký. Văn phòng nhà trường, các tổ chuyên môn và các ông, bà có tên tại Điều 1 chịu trách nhiệm thi hành Quyết định này./.',
+      blocks: [
+        {
+          id: 'txt-qd-1',
+          type: 'text',
+          content: [
+            'Căn cứ Điều lệ trường trung học cơ sở, trường trung học phổ thông và trường phổ thông có nhiều cấp học;',
+            'Căn cứ Nghị định số 30/2020/NĐ-CP ngày 05 tháng 3 năm 2020 của Chính phủ về công tác văn thư;',
+            'Theo đề nghị của Chánh Văn phòng nhà trường,',
+            'QUYẾT ĐỊNH:',
+            'Điều 1. Thành lập Tổ công tác chuẩn hóa văn bản hành chính năm 2026 của Trường THPT Mẫu Minh Họa gồm các ông, bà có tên trong danh sách đính kèm.',
+            'Điều 2. Tổ công tác có nhiệm vụ rà soát, hướng dẫn và kiểm tra thể thức văn bản hành chính trước khi trình Ban Giám hiệu ký ban hành.',
+            'Điều 3. Quyết định này có hiệu lực kể từ ngày ký. Văn phòng nhà trường, các tổ chuyên môn và các ông, bà có tên tại Điều 1 chịu trách nhiệm thi hành Quyết định này./.',
+          ].join('\n'),
+        },
       ],
-      ccList: [
-        'Như Điều 3;',
-        'Ban Giám hiệu;',
-        'Lưu: VT, VP.',
-      ],
+      ccList: ['Như Điều 3;', 'Ban Giám hiệu;', 'Lưu: VT, VP.'],
       signerAuthority: '',
       signerTitle: 'HIỆU TRƯỞNG',
       signerName: 'Trần Minh Quân',
@@ -216,7 +263,7 @@ export const PRESET_TEMPLATES: {
   },
   {
     id: 'tpl-giay-moi',
-    label: 'Giấy mời họp / hội thảo',
+    label: 'Giấy mời',
     description: 'Mẫu Giấy mời chuẩn thể thức cho buổi họp, tập huấn.',
     doc: {
       docType: 'giay-moi',
@@ -232,11 +279,17 @@ export const PRESET_TEMPLATES: {
       docTitle: 'GIẤY MỜI',
       subject: 'Tham dự buổi tập huấn nghiệp vụ công tác văn thư năm 2026',
       recipients: ['Trưởng các tổ chuyên môn;', 'Cán bộ phụ trách văn thư.'],
-      paragraphs: [
-        'Trường THPT Mẫu Minh Họa trân trọng kính mời Quý thầy, cô tham dự buổi tập huấn nghiệp vụ soạn thảo văn bản hành chính theo Nghị định số 30/2020/NĐ-CP.',
-        'Thời gian: 08 giờ 00 phút, ngày 12 tháng 3 năm 2026.',
-        'Địa điểm: Phòng họp A, khu hiệu bộ Trường THPT Mẫu Minh Họa.',
-        'Rất hân hạnh được đón tiếp Quý thầy, cô tham dự đúng giờ./.',
+      blocks: [
+        {
+          id: 'txt-gm-1',
+          type: 'text',
+          content: [
+            'Trường THPT Mẫu Minh Họa trân trọng kính mời Quý thầy, cô tham dự buổi tập huấn nghiệp vụ soạn thảo văn bản hành chính theo Nghị định số 30/2020/NĐ-CP.',
+            'Thời gian: 08 giờ 00 phút, ngày 12 tháng 3 năm 2026.',
+            'Địa điểm: Phòng họp A, khu hiệu bộ Trường THPT Mẫu Minh Họa.',
+            'Rất hân hạnh được đón tiếp Quý thầy, cô tham dự đúng giờ./.',
+          ].join('\n'),
+        },
       ],
       ccList: ['Như trên;', 'Lưu: VT, VP.'],
       signerAuthority: 'KT. HIỆU TRƯỞNG',
@@ -248,7 +301,7 @@ export const PRESET_TEMPLATES: {
   {
     id: 'tpl-loi-test',
     label: 'Bản nháp có lỗi (Thử đánh giá)',
-    description: 'Mẫu cố tình có lỗi thể thức để test chức năng Đánh giá & Tự động sửa.',
+    description: 'Mẫu chứa lỗi thể thức, giờ 7h30/8h00, [Bảng nội dung] thô và từ khẩu ngữ.',
     doc: {
       docType: 'cong-van',
       nationalMottoTop: 'Cộng hòa xã hội chủ nghĩa Việt Nam',
@@ -263,10 +316,17 @@ export const PRESET_TEMPLATES: {
       docTitle: '',
       subject: 'Tổ chức tập huấn công tác văn thư',
       recipients: ['Các tổ chuyên môn', 'Văn phòng nhà trường'],
-      paragraphs: [
-        'Nhờ các bộ phận triển khai  rà soát và cử nhân sự tham dự tập huấn nghiệp vụ soạn thảo văn bản theo Nghị định 30.',
-        'Mọi người gửi danh sách về email vanphong@donvi-mau.edu.vn trước ngày 09/03/2026 để tổng hợp tài liệu',
-        'Rất mong các tổ phối hợp làm nhanh giúp nhà trường.',
+      blocks: [
+        {
+          id: 'txt-bad-1',
+          type: 'text',
+          content: [
+            'Nhờ các bộ phận triển khai  rà soát và cử nhân sự tham dự tập huấn lúc 7h30 đến 8h00 theo Nghị định 30.',
+            '[Bảng nội dung] STT | Nội dung | Thời gian',
+            'Mọi người gửi danh sách về email vanphong@donvi-mau.edu.vn trước 23h00 ngày 09/03/2026 để tổng hợp tài liệu',
+            'Rất mong các tổ phối hợp làm nhanh giúp nhà trường.',
+          ].join('\n'),
+        },
       ],
       ccList: ['Như trên', 'Ban Giám hiệu'],
       signerAuthority: 'KT. HIỆU TRƯỞNG',

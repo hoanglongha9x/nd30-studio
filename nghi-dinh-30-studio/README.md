@@ -1,13 +1,14 @@
-# ND30 Studio (v1.0)
+# ND30 Studio
 
-Ứng dụng web soạn thảo, đánh giá thể thức, chỉnh sửa và xuất/nhập file Word (`.docx` OOXML) chuẩn **Phụ lục I Nghị định 30/2020/NĐ-CP**, tổ chức theo cấu trúc mở **Code Web Không Khó × Google Antigravity**.
+Ứng dụng web soạn thảo, kiểm tra thể thức, chỉnh sửa và xuất/nhập file Word (`.docx` OOXML) chuẩn **Phụ lục I Nghị định 30/2020/NĐ-CP**.
 
 ## Tính năng chính
-- **Hỗ trợ 6 loại văn bản**: Công văn (`CV`), Thông báo (`TB`), Tờ trình (`TTr`), Kế hoạch (`KH`), Quyết định (`QĐ`), Giấy mời (`GM`).
-- **Xem trước & Xuất `.docx` chuẩn OOXML**: Khổ A4 (`210×297mm`), lề `20-20-30-15mm`, font `Times New Roman`, header/footer 2 cột không viền, số trang căn giữa ở header và ẩn trang 1 (`<w:titlePg/>`).
-- **Nhập `.docx` & Đánh giá 2 nhóm**: Bóc tách trực tiếp `word/document.xml`, `word/styles.xml`, `word/_rels/document.xml.rels`; chấm điểm chuẩn hóa **`0–100`** (tách **Thể thức văn bản** & **Định dạng OOXML gốc**) kèm diff trước/sau.
-- **Tích hợp Gemini AI tùy chọn (client-side)**: Người dùng tự nhập API key (lưu ở `localStorage`), bật sẵn ẩn danh PII (`[HO_TEN]`, `[CCCD]`, `[EMAIL]`, `[SDT]`, từ khóa tùy chọn) và kiểm tra toàn vẹn placeholder trước khi áp dụng.
-- **Hồ sơ đơn vị & Sao lưu JSON**: Lưu thông tin đơn vị mặc định, tự động lưu bản nháp, xuất/nhập sao lưu JSON.
+- **6 loại văn bản chuẩn**: Công văn (`CV`), Thông báo (`TB`), Tờ trình (`TTr`), Kế hoạch (`KH`), Quyết định (`QĐ`), Giấy mời (`GM`).
+- **Hỗ trợ Bảng biểu xuyên suốt 4 lớp** (`Import → Editor → Preview → Export .docx`): sửa trực tiếp ô dữ liệu, thêm/xóa hàng & cột, đổi căn lề cột, lặp dòng tiêu đề khi ngắt trang (`tableHeader: true`, `cantSplit: true`).
+- **Soạn thảo gọn gàng**: khối văn bản đa dòng tự giãn chiều cao (mỗi dòng Enter là 1 đoạn mới), tự động in đậm tiêu đề mục lớn (`I.`, `II.`, `PHẦN`, `MỤC`) và quy chuẩn Quyết định (`Căn cứ` nghiêng, `QUYẾT ĐỊNH:` căn giữa đậm, `Điều <n>.` đậm).
+- **Đánh giá chuẩn hóa 0–100**: tách **Thể thức văn bản** & **Định dạng OOXML gốc**, bắt lỗi ghi giờ tắt (`7h30`, `8h00`, `23h00`), chuỗi bảng thô `[Bảng nội dung]`, bảng thiếu tiêu đề/ô trống bất thường kèm diff trước/sau & tự động sửa.
+- **Tích hợp Gemini AI tùy chọn (client-side)**: ẩn danh PII (`[HO_TEN]`, `[CCCD]`, `[EMAIL]`, `[SDT]`, từ khóa bổ sung) và kiểm tra toàn vẹn placeholder trước khi áp dụng.
+- **Hồ sơ đơn vị & Sao lưu JSON**: lưu thông tin đơn vị mặc định, tự động lưu bản nháp và xuất/nhập JSON.
 
 ## Chạy local
 
@@ -21,6 +22,7 @@ npm run dev
 
 ```bash
 npm run lint
+node scripts/test-tables-roundtrip.ts
 node scripts/test-real-world-docx.ts
 node scripts/test-docx-audit.ts
 node scripts/test-types-and-pii.ts
@@ -33,4 +35,3 @@ npm run build
 - **Build Command**: `npm run build`
 - **Output Directory**: `dist`
 - **Framework Preset**: `Vite`
-- Không cần cấu hình biến môi trường server (`.env`). File [vercel.json](./vercel.json) đã cấu hình sẵn SPA rewrite fallback và cache cho `/assets/*`.

@@ -15,24 +15,25 @@ import {
   Lock,
   Loader2,
 } from 'lucide-react';
-import type { AuditResult, AuditSeverity, ND30Document } from '../types/nd30';
+import type { AuditResult, AuditSeverity, ND30Document } from '../types/nd30.ts';
 import {
   applyStyleSuggestion,
-  buildAntigravityPrompt,
+  buildAiReviewPrompt,
   computeItemDiff,
   getStyleSuggestions,
-} from '../utils/nd30Auditor';
+} from '../utils/nd30Auditor.ts';
 import {
   GEMINI_KEY_STORAGE,
   analyzeWithGemini,
   anonymizeDocumentPii,
   type AiStyleSuggestion,
-} from '../utils/aiAdvisor';
+} from '../utils/aiAdvisor.ts';
+import { getParagraphLines, updateTextLineAtGlobalIndex } from '../utils/blocks.ts';
 
 export interface ImportBannerInfo {
   fileName: string;
   tablesFound: number;
-  contentTablesSkipped?: number;
+  contentTablesCount: number;
   paragraphsFound: number;
   warnings: string[];
 }
@@ -57,7 +58,6 @@ export function AuditView({
   const [filter, setFilter] = useState<'all' | AuditSeverity>('all');
   const [copiedAiPrompt, setCopiedAiPrompt] = useState(false);
 
-  // Direct client-side Gemini API state
   const [apiKey, setApiKey] = useState<string>(() => {
     try {
       return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
@@ -66,7 +66,7 @@ export function AuditView({
     }
   });
   const [showKeyPanel, setShowKeyPanel] = useState(false);
-  const [anonymizePii, setAnonymizePii] = useState(true); // ON by default
+  const [anonymizePii, setAnonymizePii] = useState(true);
   const [extraKeywordsRaw, setExtraKeywordsRaw] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -78,11 +78,8 @@ export function AuditView({
     .map((k) => k.trim())
     .filter(Boolean);
 
-  const piiPreview = anonymizeDocumentPii(
-    doc.paragraphs,
-    doc.signerName,
-    extraKeywords
-  );
+  const textLines = getParagraphLines(doc.blocks);
+  const piiPreview = anonymizeDocumentPii(textLines, doc.signerName, extraKeywords);
 
   const filteredItems =
     filter === 'all'
@@ -90,7 +87,20 @@ export function AuditView({
       : audit.items.filter((item) => item.severity === filter);
 
   const styleSuggestions = getStyleSuggestions(doc);
-  const aiPrompt = buildAntigravityPrompt(doc, audit);
+  const aiPrompt = buildAiReviewPrompt(doc, audit);
+
+  const scoreColor =
+    audit.score >= 95
+      ? '#059669'
+      : audit.score >= 80
+        ? '#4f46e5'
+        : audit.score >= 60
+          ? '#d97706'
+          : '#e11d48';
+
+  const hasAnyFix =
+    audit.items.some((i) => i.severity !== 'pass' && i.applyFix) ||
+    styleSuggestions.length > 0;
 
   const handleSaveApiKey = (val: string) => {
     setApiKey(val);
@@ -101,7 +111,7 @@ export function AuditView({
         localStorage.removeItem(GEMINI_KEY_STORAGE);
       }
     } catch {
-      // ignore storage errors
+      // ignore
     }
   };
 
@@ -132,39 +142,25 @@ export function AuditView({
             }.`
       );
     } catch (err) {
-      setAiError(
-        err instanceof Error ? err.message : 'Lỗi kết nối Gemini API.'
-      );
+      setAiError(err instanceof Error ? err.message : 'Lỗi kết nối Gemini API.');
     } finally {
       setAiLoading(false);
     }
   };
 
   const handleApplyAiSuggestion = (suggestion: AiStyleSuggestion) => {
-    const nextParas = [...doc.paragraphs];
-    const idx = suggestion.paragraphIndex;
-    if (idx >= 0 && idx < nextParas.length) {
-      nextParas[idx] = suggestion.suggested;
-      onUpdateDoc({
-        ...doc,
-        paragraphs: nextParas,
-        updatedAt: new Date().toISOString(),
-      });
-      setAiSuggestions((prev) => prev.filter((item) => item.id !== suggestion.id));
-    }
+    if (suggestion.placeholderError) return;
+    onUpdateDoc({
+      ...doc,
+      blocks: updateTextLineAtGlobalIndex(
+        doc.blocks,
+        suggestion.paragraphIndex,
+        suggestion.suggested
+      ),
+      updatedAt: new Date().toISOString(),
+    });
+    setAiSuggestions((prev) => prev.filter((item) => item.id !== suggestion.id));
   };
-
-  const scoreColor =
-    audit.score >= 95
-      ? '#059669'
-      : audit.score >= 80
-        ? '#4f46e5'
-        : audit.score >= 60
-          ? '#d97706'
-          : '#e11d48';
-
-  const hasAnyFix =
-    audit.errorCount + audit.warningCount > 0 || styleSuggestions.length > 0;
 
   const handleCopyAiPrompt = async () => {
     try {
@@ -192,20 +188,10 @@ export function AuditView({
               Đã bóc tách file Word: {importBanner.fileName}
             </div>
             <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Nhận diện {importBanner.tablesFound} bảng cấu trúc và{' '}
-              {importBanner.paragraphsFound} đoạn nội dung từ <code className="font-mono">word/document.xml</code>.
+              Nhận diện {importBanner.tablesFound} bảng tổng cộng (
+              <strong>{importBanner.contentTablesCount} bảng nội dung</strong> được giữ nguyên cấu trúc) và{' '}
+              {importBanner.paragraphsFound} đoạn văn bản từ <code className="font-mono">word/document.xml</code>.
             </div>
-            {(importBanner.contentTablesSkipped ?? 0) > 0 && (
-              <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
-                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span>
-                  <strong>Lưu ý bảng biểu nội dung:</strong> Phát hiện{' '}
-                  <strong>{importBanner.contentTablesSkipped} bảng biểu</strong> nằm trong phần nội dung chính.
-                  Các bảng này chưa được tái tạo thành bảng OOXML khi xuất lại <code className="font-mono">.docx</code> —
-                  vui lòng mở file sau khi tải về và chèn/định dạng lại bảng trong Microsoft Word.
-                </span>
-              </div>
-            )}
             {importBanner.warnings.length > 0 && (
               <div className="mt-1.5 space-y-1">
                 {importBanner.warnings.map((w, i) => (
@@ -254,13 +240,10 @@ export function AuditView({
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-lg font-bold">Đánh giá thể thức NĐ30</span>
+                <span className="text-lg font-bold">Đánh giá thể thức NĐ 30</span>
                 <span
                   className="rounded-full px-2.5 py-0.5 text-xs font-semibold"
-                  style={{
-                    backgroundColor: `${scoreColor}1a`,
-                    color: scoreColor,
-                  }}
+                  style={{ backgroundColor: `${scoreColor}1a`, color: scoreColor }}
                 >
                   {audit.grade}
                 </span>
@@ -288,10 +271,6 @@ export function AuditView({
                   </span>
                 )}
               </div>
-              <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                Phân tách 2 nhóm: <strong>Lỗi thể thức kỹ thuật</strong> (bắt cứng bằng rule) và{' '}
-                <strong>Gợi ý văn phong hành chính</strong> (tùy chọn phân tích qua AI).
-              </p>
               <div className="mt-2.5 flex flex-wrap items-center gap-3 text-xs font-medium">
                 <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
                   <CheckCircle2 className="h-3.5 w-3.5" /> {audit.passCount} đạt
@@ -330,12 +309,12 @@ export function AuditView({
                 <Wand2 className="h-4 w-4" />
                 Chuẩn hóa toàn bộ
               </button>
-            ) : (
+            ) : audit.errorCount === 0 && audit.warningCount === 0 ? (
               <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25">
                 <ShieldCheck className="h-4 w-4" />
                 Đạt chuẩn 100/100
               </div>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -365,13 +344,13 @@ export function AuditView({
         </div>
       </div>
 
-      {/* GROUP 1: Lỗi thể thức kỹ thuật (bắt cứng bằng rule) */}
+      {/* GROUP 1: Lỗi thể thức kỹ thuật */}
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4" style={{ color: '#e11d48' }} />
             <h3 className="text-sm font-bold">
-              Nhóm 1 · Lỗi thể thức kỹ thuật (bắt cứng bằng rule NĐ30)
+              Nhóm 1 · Lỗi thể thức kỹ thuật (rule cứng NĐ 30)
             </h3>
           </div>
 
@@ -416,10 +395,7 @@ export function AuditView({
             const diff = computeItemDiff(doc, item);
 
             return (
-              <div
-                key={item.id}
-                className="nd30-surface rounded-xl p-4 space-y-3"
-              >
+              <div key={item.id} className="nd30-surface rounded-xl p-4 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="flex items-start gap-3">
                     <div className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${badgeClasses}`}>
@@ -468,7 +444,6 @@ export function AuditView({
                   )}
                 </div>
 
-                {/* Before / After Diff Block */}
                 {diff && (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pl-0 sm:pl-11">
                     <div className="rounded-lg p-2.5 text-xs border border-rose-500/25 bg-rose-500/5">
@@ -481,7 +456,7 @@ export function AuditView({
                     </div>
                     <div className="rounded-lg p-2.5 text-xs border border-emerald-500/25 bg-emerald-500/5">
                       <div className="text-[10px] font-bold uppercase tracking-wide text-emerald-600 dark:text-emerald-400 mb-1">
-                        Sau khi sửa (Chuẩn NĐ30)
+                        Sau khi sửa (Chuẩn NĐ 30)
                       </div>
                       <div className="font-mono whitespace-pre-wrap break-words text-emerald-700 dark:text-emerald-300">
                         {diff.after}
@@ -492,16 +467,10 @@ export function AuditView({
               </div>
             );
           })}
-
-          {filteredItems.length === 0 && (
-            <div className="nd30-surface rounded-xl p-6 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-              Không có mục nào trong bộ lọc này.
-            </div>
-          )}
         </div>
       </section>
 
-      {/* GROUP 2: Gợi ý văn phong hành chính (tùy chọn phân tích qua AI) */}
+      {/* GROUP 2: Gợi ý văn phong hành chính & Gemini AI */}
       <section className="space-y-3 pt-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -556,12 +525,11 @@ export function AuditView({
               ) : (
                 <Copy className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
               )}
-              {copiedAiPrompt ? 'Đã copy prompt' : 'Copy prompt phân tích AI'}
+              {copiedAiPrompt ? 'Đã copy prompt' : 'Copy prompt AI'}
             </button>
           </div>
         </div>
 
-        {/* Optional Gemini API Key & PII Anonymization Panel */}
         <div
           className="nd30-surface rounded-xl p-4 space-y-3"
           style={{ borderColor: showKeyPanel ? 'var(--accent)' : 'var(--border)' }}
@@ -610,7 +578,7 @@ export function AuditView({
                 type="password"
                 value={apiKey}
                 onChange={(e) => handleSaveApiKey(e.target.value)}
-                placeholder="Dán Gemini API Key (lưu an toàn tại localStorage trên trình duyệt)..."
+                placeholder="Dán Gemini API Key (lưu tại localStorage trên trình duyệt)..."
                 className="flex-1 rounded-lg px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-500/40 font-mono"
                 style={{
                   backgroundColor: 'var(--surface-subtle)',
@@ -641,7 +609,6 @@ export function AuditView({
           )}
         </div>
 
-        {/* AI Returned JSON Suggestions (rendered with Trước / Sau diff) */}
         {aiSuggestions.length > 0 && (
           <div className="space-y-2.5">
             <div className="text-xs font-bold" style={{ color: 'var(--accent)' }}>
@@ -712,17 +679,13 @@ export function AuditView({
           <div className="nd30-surface rounded-xl p-5 text-xs flex items-center gap-2.5 text-emerald-700 dark:text-emerald-300 bg-emerald-500/5 border-emerald-500/20">
             <CheckCircle2 className="h-4 w-4 shrink-0" />
             <span>
-              Không phát hiện lỗi văn phong khẩu ngữ, khoảng trắng kép hay ngày tháng rút gọn trong nội dung. Bạn vẫn có thể bấm{' '}
-              <strong>Copy prompt phân tích AI</strong> để rà soát sâu hơn bằng Antigravity.
+              Không phát hiện lỗi văn phong khẩu ngữ, giờ tắt (7h30/8h00), khoảng trắng kép hay ngày tháng rút gọn.
             </span>
           </div>
         ) : (
           <div className="space-y-2.5">
             {styleSuggestions.map((s) => (
-              <div
-                key={s.id}
-                className="nd30-surface rounded-xl p-4 flex flex-col gap-3"
-              >
+              <div key={s.id} className="nd30-surface rounded-xl p-4 flex flex-col gap-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
@@ -755,8 +718,8 @@ export function AuditView({
                   </button>
                 </div>
 
-                {/* Before / After inline diff */}
-                <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg p-2.5 text-xs"
+                <div
+                  className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg p-2.5 text-xs"
                   style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
                 >
                   <span className="rounded bg-rose-500/10 px-2 py-1 font-mono text-rose-700 dark:text-rose-300 line-through break-words">

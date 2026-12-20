@@ -2,17 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileText,
   ShieldCheck,
-  PenLine,
-  Workflow,
   Sun,
   Moon,
-  FolderTree,
   Printer,
   Download,
   Upload,
   Copy,
   Check,
-  Plus,
   Trash2,
   Ruler,
   ZoomIn,
@@ -29,27 +25,27 @@ import {
   type DocType,
   type ND30Document,
   type OrgProfile,
-} from './types/nd30';
-import { PRESET_TEMPLATES, SAMPLE_CONG_VAN_DOC } from './data/templates';
+} from './types/nd30.ts';
+import { PRESET_TEMPLATES, SAMPLE_CONG_VAN_DOC } from './data/templates.ts';
 import {
   applyAllFixes,
   auditDocument,
   buildPlainText,
-} from './utils/nd30Auditor';
-import { exportDocx } from './utils/docxExporter';
-import { importDocxFile } from './utils/docxImporter';
-import { PaperPreview } from './components/PaperPreview';
-import { AuditView, type ImportBannerInfo } from './components/AuditView';
-import { EditView } from './components/EditView';
-import { HubView } from './components/HubView';
-import { FolderExplainerModal } from './components/FolderExplainerModal';
+} from './utils/nd30Auditor.ts';
+import { exportDocx } from './utils/docxExporter.ts';
+import { importDocxFile } from './utils/docxImporter.ts';
+import { migrateLegacyDocument } from './utils/blocks.ts';
+import { PaperPreview } from './components/PaperPreview.tsx';
+import { BlockEditor } from './components/BlockEditor.tsx';
+import { AuditView, type ImportBannerInfo } from './components/AuditView.tsx';
 import {
   DEFAULT_ORG_PROFILE,
   ORG_PROFILE_STORAGE,
   OrgProfileModal,
-} from './components/OrgProfileModal';
+} from './components/OrgProfileModal.tsx';
 
-const STORAGE_DRAFTS_KEY = 'nd30_studio_drafts_v1';
+const STORAGE_DRAFTS_KEY = 'nd30_studio_drafts_v2';
+const LEGACY_DRAFTS_KEY = 'nd30_studio_drafts_v1';
 const STORAGE_THEME_KEY = 'nd30_studio_theme_v1';
 
 export default function App() {
@@ -63,17 +59,23 @@ export default function App() {
   const [tab, setTab] = useState<AppTab>('compose');
   const [drafts, setDrafts] = useState<ND30Document[]>(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_DRAFTS_KEY);
+      const raw =
+        localStorage.getItem(STORAGE_DRAFTS_KEY) ||
+        localStorage.getItem(LEGACY_DRAFTS_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as ND30Document[];
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        const parsed = JSON.parse(raw) as Partial<ND30Document>[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((item) => migrateLegacyDocument(item));
+        }
       }
     } catch {
       // ignore parse errors
     }
     return [SAMPLE_CONG_VAN_DOC];
   });
-  const [activeDocId, setActiveDocId] = useState<string>(drafts[0]?.id || SAMPLE_CONG_VAN_DOC.id);
+  const [activeDocId, setActiveDocId] = useState<string>(
+    drafts[0]?.id || SAMPLE_CONG_VAN_DOC.id
+  );
   const [showMarginGuide, setShowMarginGuide] = useState(false);
   const [zoom, setZoom] = useState(0.76);
   const [copiedText, setCopiedText] = useState(false);
@@ -82,8 +84,6 @@ export default function App() {
   const [importBanner, setImportBanner] = useState<ImportBannerInfo | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
-  const [folderModalOpen, setFolderModalOpen] = useState(false);
-  const [folderModalTool, setFolderModalTool] = useState<string>('antigravity');
   const [orgModalOpen, setOrgModalOpen] = useState(false);
   const [orgProfile, setOrgProfile] = useState<OrgProfile>(() => {
     try {
@@ -162,30 +162,29 @@ export default function App() {
 
   const handleSaveOrgProfile = (next: OrgProfile, applyToCurrent: boolean) => {
     setOrgProfile(next);
-    if (applyToCurrent) {
-      updateDoc(applyProfileToDoc(doc, next));
-    }
+    if (applyToCurrent) updateDoc(applyProfileToDoc(doc, next));
     setOrgModalOpen(false);
   };
 
   const handleLoadTemplate = (templateId: string) => {
     const tpl = PRESET_TEMPLATES.find((t) => t.id === templateId);
     if (!tpl) return;
-    let newDoc: ND30Document = {
+    let newDoc: ND30Document = migrateLegacyDocument({
       ...tpl.doc,
       id: `doc-${Date.now()}`,
       updatedAt: new Date().toISOString(),
-    };
+    });
     if (templateId !== 'tpl-loi-test') {
       newDoc = applyProfileToDoc(newDoc, orgProfile);
     }
     setDrafts((prev) => [newDoc, ...prev]);
     setActiveDocId(newDoc.id);
+    setImportBanner(null);
   };
 
   const handleExportJsonBackup = () => {
     const payload = {
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       orgProfile,
       drafts,
@@ -210,15 +209,16 @@ export default function App() {
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as {
-        drafts?: ND30Document[];
+        drafts?: Partial<ND30Document>[];
         orgProfile?: OrgProfile;
       };
       if (parsed.orgProfile) {
         setOrgProfile({ ...DEFAULT_ORG_PROFILE, ...parsed.orgProfile });
       }
       if (Array.isArray(parsed.drafts) && parsed.drafts.length > 0) {
-        setDrafts(parsed.drafts);
-        setActiveDocId(parsed.drafts[0].id);
+        const migrated = parsed.drafts.map((item) => migrateLegacyDocument(item));
+        setDrafts(migrated);
+        setActiveDocId(migrated[0].id);
         setSavedNotice(true);
         setTimeout(() => setSavedNotice(false), 1800);
       } else {
@@ -281,7 +281,7 @@ export default function App() {
       setImportBanner({
         fileName: result.fileName,
         tablesFound: result.stats.tablesFound,
-        contentTablesSkipped: result.stats.contentTablesSkipped,
+        contentTablesCount: result.stats.contentTablesCount,
         paragraphsFound: result.stats.paragraphsFound,
         warnings: result.warnings,
       });
@@ -305,11 +305,6 @@ export default function App() {
     }
   };
 
-  const openFolderModal = (toolId = 'antigravity') => {
-    setFolderModalTool(toolId);
-    setFolderModalOpen(true);
-  };
-
   const scoreTone =
     audit.score >= 95
       ? '#059669'
@@ -322,13 +317,11 @@ export default function App() {
   const navItems: { id: AppTab; label: string; icon: typeof FileText; badge?: string }[] = [
     { id: 'compose', label: 'Soạn thảo', icon: FileText },
     { id: 'audit', label: 'Đánh giá', icon: ShieldCheck, badge: `${audit.score}` },
-    { id: 'edit', label: 'Chỉnh sửa', icon: PenLine },
-    { id: 'hub', label: 'Quy trình & Antigravity', icon: Workflow },
   ];
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Sticky Header (Code Web Không Khó inspired) */}
+      {/* Clean Sticky Header */}
       <header
         className="no-print sticky top-0 z-40 border-b backdrop-blur-md"
         style={{
@@ -342,7 +335,7 @@ export default function App() {
             <div
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white font-extrabold text-xs shadow-sm"
               style={{
-                background: 'linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%)',
+                background: 'linear-gradient(135deg, #4f46e5 0%, #6366f1 100%)',
               }}
             >
               NĐ30
@@ -352,13 +345,16 @@ export default function App() {
                 ND30 Studio
               </div>
               <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                Chuẩn Nghị định 30/2020/NĐ-CP · Antigravity
+                Chuẩn Nghị định 30/2020/NĐ-CP
               </div>
             </div>
           </div>
 
-          {/* Center Nav (Desktop) */}
-          <nav className="hidden lg:flex items-center gap-1 rounded-xl p-1" style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}>
+          {/* Center Core Tabs */}
+          <nav
+            className="flex items-center gap-1 rounded-xl p-1"
+            style={{ backgroundColor: 'var(--surface-subtle)', border: '1px solid var(--border)' }}
+          >
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -366,7 +362,7 @@ export default function App() {
                 <button
                   key={item.id}
                   onClick={() => setTab(item.id)}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer"
                   style={{
                     backgroundColor: active ? 'var(--surface)' : 'transparent',
                     color: active ? 'var(--text)' : 'var(--text-muted)',
@@ -388,11 +384,11 @@ export default function App() {
             })}
           </nav>
 
-          {/* Utility buttons */}
+          {/* Right Utility Actions */}
           <div className="flex items-center gap-2">
             <button
               onClick={() => setOrgModalOpen(true)}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
               style={{
                 backgroundColor: 'var(--surface-subtle)',
                 border: '1px solid var(--border)',
@@ -400,18 +396,7 @@ export default function App() {
               title="Lưu thông tin đơn vị mặc định"
             >
               <Building2 className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-              Hồ sơ đơn vị
-            </button>
-            <button
-              onClick={() => openFolderModal('antigravity')}
-              className="hidden md:inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
-              style={{
-                backgroundColor: 'var(--surface-subtle)',
-                border: '1px solid var(--border)',
-              }}
-            >
-              <FolderTree className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-              Cấu trúc dự án
+              <span className="hidden sm:inline">Hồ sơ đơn vị</span>
             </button>
             <button
               onClick={() => setDark((d) => !d)}
@@ -426,47 +411,17 @@ export default function App() {
             </button>
           </div>
         </div>
-
-        {/* Mobile Nav */}
-        <div
-          className="lg:hidden flex items-center gap-1.5 overflow-x-auto px-4 pb-2.5 pt-1"
-        >
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setTab(item.id)}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
-                style={{
-                  backgroundColor: active ? 'var(--accent)' : 'var(--surface-subtle)',
-                  color: active ? '#ffffff' : 'var(--text-muted)',
-                  border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
-                }}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {item.label}
-                {item.badge && (
-                  <span className="rounded-full bg-white/20 px-1.5 text-[10px] font-mono">
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
       </header>
 
       {/* Main Content */}
       <main className="no-print flex-1 mx-auto w-full max-w-[1440px] px-4 sm:px-6 py-5 sm:py-6">
         {tab === 'compose' && (
           <div className="space-y-4">
-            {/* Top Template & Draft Bar */}
+            {/* Top Template & Upload Bar */}
             <div className="nd30-surface rounded-2xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold mr-1" style={{ color: 'var(--text-muted)' }}>
-                  Mẫu nhanh:
+                  Mẫu văn bản:
                 </span>
                 {PRESET_TEMPLATES.map((tpl) => (
                   <button
@@ -488,7 +443,7 @@ export default function App() {
                 ))}
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   onClick={handleTriggerUpload}
                   disabled={importingDocx}
@@ -523,12 +478,12 @@ export default function App() {
                   style={{ backgroundColor: scoreTone }}
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  Điểm NĐ30: {audit.score}/100
+                  Điểm NĐ 30: {audit.score}/100
                 </button>
               </div>
             </div>
 
-            {/* Recent Drafts & Backup Bar */}
+            {/* Recent Drafts & JSON Backup Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-faint)' }}>
@@ -576,7 +531,6 @@ export default function App() {
                   onClick={handleExportJsonBackup}
                   className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold transition cursor-pointer"
                   style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
-                  title="Xuất toàn bộ bản nháp và hồ sơ đơn vị ra file JSON"
                 >
                   <FileJson className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} /> Xuất JSON
                 </button>
@@ -584,14 +538,13 @@ export default function App() {
                   onClick={() => jsonInputRef.current?.click()}
                   className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold transition cursor-pointer"
                   style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
-                  title="Nhập lại bản sao lưu JSON"
                 >
                   <FolderOpen className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} /> Nhập JSON
                 </button>
               </div>
             </div>
 
-            {/* Split Pane: Form Left + Live A4 Preview Right */}
+            {/* Split Pane: Compact Form + BlockEditor | Live A4 Preview */}
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
               {/* Left Form */}
               <div className="xl:col-span-5 nd30-surface rounded-2xl p-5 space-y-4">
@@ -626,7 +579,6 @@ export default function App() {
                   </select>
                 </div>
 
-                {/* Quốc hiệu & Tiêu ngữ */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Field
                     label="Quốc hiệu"
@@ -640,7 +592,6 @@ export default function App() {
                   />
                 </div>
 
-                {/* Cơ quan */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Field
                     label="Cơ quan chủ quản"
@@ -654,7 +605,6 @@ export default function App() {
                   />
                 </div>
 
-                {/* Số & Ngày tháng */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="col-span-2">
                     <Field
@@ -691,7 +641,6 @@ export default function App() {
                   />
                 </div>
 
-                {/* Tên loại & Trích yếu */}
                 {doc.docType !== 'cong-van' && (
                   <Field
                     label="Tên loại văn bản"
@@ -713,7 +662,6 @@ export default function App() {
                   onChange={(v) => updateDoc({ ...doc, subject: v })}
                 />
 
-                {/* Kính gửi */}
                 <div>
                   <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-muted)' }}>
                     Kính gửi (mỗi dòng một nơi nhận)
@@ -738,48 +686,14 @@ export default function App() {
                   />
                 </div>
 
-                {/* Nội dung */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-                      Nội dung (mỗi dòng trống tách 1 đoạn)
-                    </label>
-                    <button
-                      onClick={() =>
-                        updateDoc({
-                          ...doc,
-                          paragraphs: [...doc.paragraphs, ''],
-                        })
-                      }
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
-                      style={{ color: 'var(--accent)' }}
-                    >
-                      <Plus className="h-3 w-3" /> Thêm đoạn
-                    </button>
-                  </div>
-                  <div className="space-y-2">
-                    {doc.paragraphs.map((p, idx) => (
-                      <textarea
-                        key={idx}
-                        rows={2}
-                        value={p}
-                        onChange={(e) => {
-                          const next = [...doc.paragraphs];
-                          next[idx] = e.target.value;
-                          updateDoc({ ...doc, paragraphs: next });
-                        }}
-                        className="w-full rounded-lg p-2 text-xs leading-relaxed outline-none focus:ring-2 focus:ring-indigo-500/40"
-                        style={{
-                          backgroundColor: 'var(--surface-subtle)',
-                          border: '1px solid var(--border)',
-                          color: 'var(--text)',
-                        }}
-                      />
-                    ))}
-                  </div>
-                </div>
+                {/* Unified Content Block Editor (multi-line text blocks + interactive tables) */}
+                <BlockEditor
+                  blocks={doc.blocks}
+                  onChange={(blocks) =>
+                    updateDoc({ ...doc, blocks, updatedAt: new Date().toISOString() })
+                  }
+                />
 
-                {/* Nơi nhận */}
                 <div>
                   <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-muted)' }}>
                     Nơi nhận (mỗi dòng một mục)
@@ -804,7 +718,6 @@ export default function App() {
                   />
                 </div>
 
-                {/* Người ký */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Field
                     label="Quyền hạn ký (VD: KT. HIỆU TRƯỞNG)"
@@ -848,12 +761,15 @@ export default function App() {
                         border: '1px solid var(--border)',
                       }}
                     >
-                      <Ruler className="h-3 w-3" /> Lề NĐ30
+                      <Ruler className="h-3 w-3" /> Lề NĐ 30
                     </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <div className="inline-flex items-center rounded-md border px-1 py-0.5 mr-1" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
+                    <div
+                      className="inline-flex items-center rounded-md border px-1 py-0.5 mr-1"
+                      style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                    >
                       <button
                         onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.08).toFixed(2)))}
                         className="p-1 cursor-pointer"
@@ -924,14 +840,6 @@ export default function App() {
             importBanner={importBanner}
           />
         )}
-
-        {tab === 'edit' && (
-          <EditView doc={doc} audit={audit} onUpdateDoc={updateDoc} />
-        )}
-
-        {tab === 'hub' && (
-          <HubView onOpenFolderModal={openFolderModal} />
-        )}
       </main>
 
       {/* Hidden Print-Only full-scale A4 sheet */}
@@ -939,30 +847,13 @@ export default function App() {
         <PaperPreview doc={doc} scale={1} />
       </div>
 
-      {/* Footer */}
+      {/* Clean Product Footer */}
       <footer
         className="no-print border-t py-4 px-4 sm:px-6 text-center text-xs"
         style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
       >
-        ND30 Studio · Xây dựng theo thể thức{' '}
-        <strong>Nghị định 30/2020/NĐ-CP</strong> & cấu trúc{' '}
-        <a
-          href="https://codewebkhongkho-ai.netlify.app/"
-          target="_blank"
-          rel="noreferrer"
-          className="underline font-medium"
-          style={{ color: 'var(--accent)' }}
-        >
-          Code Web Không Khó × Antigravity
-        </a>
-        .
+        ND30 Studio · Soạn thảo & Chuẩn hóa văn bản theo Nghị định 30/2020/NĐ-CP
       </footer>
-
-      <FolderExplainerModal
-        open={folderModalOpen}
-        onClose={() => setFolderModalOpen(false)}
-        initialToolId={folderModalTool}
-      />
 
       <OrgProfileModal
         open={orgModalOpen}
@@ -971,7 +862,6 @@ export default function App() {
         onSave={handleSaveOrgProfile}
       />
 
-      {/* Hidden .docx file uploader */}
       <input
         ref={fileInputRef}
         type="file"
@@ -980,7 +870,6 @@ export default function App() {
         onChange={handleFileChange}
       />
 
-      {/* Hidden JSON backup importer */}
       <input
         ref={jsonInputRef}
         type="file"
@@ -989,7 +878,6 @@ export default function App() {
         onChange={handleImportJsonBackup}
       />
 
-      {/* Error Toast for invalid uploads */}
       {importError && (
         <div className="no-print fixed bottom-5 right-5 z-50 max-w-sm rounded-xl border border-rose-500/30 bg-rose-600 px-4 py-3 text-xs font-medium text-white shadow-xl flex items-start justify-between gap-3">
           <span>{importError}</span>

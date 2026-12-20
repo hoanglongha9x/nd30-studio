@@ -1,4 +1,5 @@
-import type { ND30Document } from '../types/nd30';
+import type { ND30Document } from '../types/nd30.ts';
+import { getParagraphLines } from './blocks.ts';
 
 export const GEMINI_KEY_STORAGE = 'nd30_studio_gemini_key_v1';
 
@@ -8,9 +9,7 @@ export interface AiStyleSuggestion {
   original: string;
   suggested: string;
   reason: string;
-  /** True when PII was anonymized before sending to Gemini */
   anonymized?: boolean;
-  /** Non-empty when Gemini dropped or corrupted a placeholder token */
   placeholderError?: string;
 }
 
@@ -29,11 +28,6 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * Replaces personal data (signer name, custom keywords/names, email addresses,
- * Vietnamese phone numbers, and CCCD/CMND 9 or 12 digits) with placeholders
- * ([HO_TEN_1], [TU_KHOA_1], [EMAIL_1], [SDT_1], [CCCD_1]) before calling external AI APIs.
- */
 export function anonymizeDocumentPii(
   paragraphs: string[],
   signerName = '',
@@ -70,7 +64,6 @@ export function anonymizeDocumentPii(
   const cleanKeywords = extraKeywords
     .map((k) => k.trim())
     .filter((k) => k.length >= 2)
-    // Match longer keywords first to prevent partial collisions
     .sort((a, b) => b.length - a.length);
 
   const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
@@ -79,41 +72,27 @@ export function anonymizeDocumentPii(
 
   const anonymizedParagraphs = paragraphs.map((p) => {
     let text = p;
-
-    // 1. Signer full name
     if (trimmedName.length >= 4) {
       const nameRe = new RegExp(escapeRegExp(trimmedName), 'gi');
       text = text.replace(nameRe, (match) => register(match, 'name'));
     }
-
-    // 2. Extra user-specified keywords / names
     for (const kw of cleanKeywords) {
       const kwRe = new RegExp(escapeRegExp(kw), 'gi');
       text = text.replace(kwRe, (match) => register(match, 'keyword'));
     }
-
-    // 3. Email addresses
     text = text.replace(emailRegex, (match) => register(match, 'email'));
-
-    // 4. CCCD / CMND (9 or 12 consecutive digits)
     text = text.replace(cccdRegex, (match) => register(match, 'cccd'));
-
-    // 5. Phone numbers
     text = text.replace(phoneRegex, (match) => {
       const digitsOnly = match.replace(/\D/g, '');
       if (digitsOnly.length < 9) return match;
       return register(match, 'phone');
     });
-
     return text;
   });
 
   return { paragraphs: anonymizedParagraphs, entries };
 }
 
-/**
- * Restores placeholders back to the original PII values.
- */
 export function restoreDocumentPii(
   text: string,
   entries: AnonymizeMapEntry[]
@@ -125,10 +104,6 @@ export function restoreDocumentPii(
   return out;
 }
 
-/**
- * Verifies that every placeholder token present in `sourceText` appears verbatim in `suggestedText`.
- * Returns the list of missing/corrupted placeholders.
- */
 export function verifyPlaceholderIntegrity(
   sourceText: string,
   suggestedText: string
@@ -183,11 +158,12 @@ export async function analyzeWithGemini(options: {
     throw new Error('Vui lòng nhập Gemini API key trước khi chạy phân tích AI.');
   }
 
-  let targetParagraphs = doc.paragraphs;
+  const lines = getParagraphLines(doc.blocks);
+  let targetParagraphs = lines;
   let entries: AnonymizeMapEntry[] = [];
 
   if (anonymize) {
-    const res = anonymizeDocumentPii(doc.paragraphs, doc.signerName, extraKeywords);
+    const res = anonymizeDocumentPii(lines, doc.signerName, extraKeywords);
     targetParagraphs = res.paragraphs;
     entries = res.entries;
   }
@@ -239,8 +215,7 @@ ${numbered}`;
   const data = (await response.json()) as {
     candidates?: { content?: { parts?: { text?: string }[] } }[];
   };
-  const rawText =
-    data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '[]';
+  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '[]';
 
   let parsed: unknown;
   try {
@@ -258,7 +233,7 @@ ${numbered}`;
     .map((item, idx) => {
       const pIdx = Number(item.paragraphIndex ?? 0);
       const safeIdx =
-        !isNaN(pIdx) && pIdx >= 0 && pIdx < doc.paragraphs.length ? pIdx : 0;
+        !isNaN(pIdx) && pIdx >= 0 && pIdx < lines.length ? pIdx : 0;
       const sourceParagraph = targetParagraphs[safeIdx] ?? '';
       const rawOriginal = String(item.original ?? sourceParagraph);
       const rawSuggested = String(item.suggested ?? '');

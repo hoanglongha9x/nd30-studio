@@ -1,15 +1,19 @@
 import type {
   AuditItem,
   AuditResult,
+  ContentBlock,
   ND30Document,
   StyleSuggestion,
-} from '../types/nd30';
+} from '../types/nd30.ts';
+import {
+  findInformalTimes,
+  getParagraphLines,
+  getTableBlocks,
+  inferColumnAlignment,
+  standardizeTimeFormat,
+  updateTextLineAtGlobalIndex,
+} from './blocks.ts';
 
-/**
- * Formats Vietnamese administrative date per Decree 30/2020/NĐ-CP Appendix I:
- * - Day < 10 gets leading zero (01..09)
- * - Month 1, 2 get leading zero (01, 02); months 3..9 do NOT have leading zero (3..9)
- */
 export function formatND30Date(doc: ND30Document): string {
   const dayNum = parseInt(doc.day, 10);
   const monthNum = parseInt(doc.month, 10);
@@ -30,6 +34,8 @@ export function formatND30Date(doc: ND30Document): string {
 
 export function auditDocument(doc: ND30Document): AuditResult {
   const items: AuditItem[] = [];
+  const lines = getParagraphLines(doc.blocks);
+  const tableBlocks = getTableBlocks(doc.blocks);
 
   // 1. Quốc hiệu & Tiêu ngữ (15đ)
   const expectedTop = 'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM';
@@ -114,7 +120,7 @@ export function auditDocument(doc: ND30Document): AuditResult {
     }),
   });
 
-  // 3. Số & Ký hiệu (10đ) — tách riêng quy tắc Công văn vs Văn bản có tên loại (TB, TTr, KH, QĐ, GM)
+  // 3. Số & Ký hiệu (10đ)
   const numTrim = doc.docNumber.trim();
   const isCongVan = doc.docType === 'cong-van';
   const expectedTypeAbbr: Record<string, string> = {
@@ -197,7 +203,11 @@ export function auditDocument(doc: ND30Document): AuditResult {
   const dayNum = parseInt(dayStr, 10);
   const monthNum = parseInt(monthStr, 10);
   const yearOk = /^\d{4}$/.test(doc.year.trim());
-  const dayPadOk = !isNaN(dayNum) && dayNum >= 1 && dayNum <= 31 && (dayNum < 10 ? dayStr === `0${dayNum}` : dayStr === `${dayNum}`);
+  const dayPadOk =
+    !isNaN(dayNum) &&
+    dayNum >= 1 &&
+    dayNum <= 31 &&
+    (dayNum < 10 ? dayStr === `0${dayNum}` : dayStr === `${dayNum}`);
   const monthPadOk =
     !isNaN(monthNum) &&
     monthNum >= 1 &&
@@ -237,6 +247,7 @@ export function auditDocument(doc: ND30Document): AuditResult {
   const subjOk = isCongVan
     ? subjTrim.length >= 6 && hasVvPrefix
     : hasProperTitle && subjTrim.length >= 6 && !hasVvPrefix;
+
   items.push({
     id: 'trich-yeu',
     category: 'trich-yeu-kinh-gui',
@@ -255,7 +266,7 @@ export function auditDocument(doc: ND30Document): AuditResult {
               ? `Tên loại văn bản nên là "${titleExpected}" (in hoa, đậm, căn giữa).`
               : '',
             hasVvPrefix
-              ? `Văn bản có tên loại (${typeAbbr}) không đặt "V/v" ở trích yếu — hãy viết trực tiếp nội dung trích yếu.`
+              ? `Văn bản có tên loại (${typeAbbr}) không đặt "V/v" ở trích yếu.`
               : '',
             subjTrim.length < 6 ? 'Nội dung trích yếu quá ngắn hoặc đang để trống.' : '',
           ]
@@ -317,16 +328,16 @@ export function auditDocument(doc: ND30Document): AuditResult {
       if (list.length === 0) {
         return { ...d, recipients: ['Các tổ chuyên môn;', 'Văn phòng nhà trường.'] };
       }
-      const fixed = list.map((r, idx) => (idx === list.length - 1 ? `${r}.` : `${r};`));
-      return { ...d, recipients: fixed };
+      return {
+        ...d,
+        recipients: list.map((r, idx) => (idx === list.length - 1 ? `${r}.` : `${r};`)),
+      };
     },
   });
 
-  // 6. Nội dung & Văn phong (20đ)
-  const validParas = doc.paragraphs.map((p) => p.trim()).filter(Boolean);
-  const lastPara = validParas[validParas.length - 1] || '';
-  const hasEndingSlash = lastPara.endsWith('./.');
-
+  // 6. Nội dung & Văn phong (chống chấm điểm 100 ảo!)
+  const lastLine = lines[lines.length - 1] || '';
+  const hasEndingSlash = lastLine.endsWith('./.');
   items.push({
     id: 'nd-ending',
     category: 'noi-dung',
@@ -336,32 +347,76 @@ export function auditDocument(doc: ND30Document): AuditResult {
       ? 'Đạt chuẩn: đoạn cuối kết thúc bằng "./.".'
       : 'Đoạn kết cuối cùng chưa có dấu kết thúc văn bản "./." theo quy định NĐ30.',
     severity: hasEndingSlash ? 'pass' : 'error',
-    pointsAwarded: hasEndingSlash ? 10 : 0,
-    pointsMax: 10,
+    pointsAwarded: hasEndingSlash ? 8 : 0,
+    pointsMax: 8,
     fixLabel: 'Thêm dấu ./.',
     applyFix: (d) => {
-      if (d.paragraphs.length === 0) return d;
-      const next = [...d.paragraphs];
-      const idx = next.length - 1;
-      const trimmed = next[idx].trim().replace(/\.\/\.$/, '').replace(/\.+$/, '');
-      next[idx] = `${trimmed}./.`;
-      return { ...d, paragraphs: next };
+      const allLines = getParagraphLines(d.blocks);
+      if (allLines.length === 0) return d;
+      const lastIdx = allLines.length - 1;
+      const trimmed = allLines[lastIdx].replace(/\.\/\.$/, '').replace(/\.+$/, '');
+      return {
+        ...d,
+        blocks: updateTextLineAtGlobalIndex(d.blocks, lastIdx, `${trimmed}./.`),
+      };
     },
   });
 
-  const joinedBody = validParas.join(' ');
+  // 6.1 Time format check (7h30, 8h00, 23h00 -> 07 giờ 30 phút...)
+  const joinedBody = lines.join('\n');
+  const informalTimes = findInformalTimes(joinedBody);
+  const timeOk = informalTimes.length === 0;
+  items.push({
+    id: 'nd-time-format',
+    category: 'noi-dung',
+    categoryLabel: 'Nội dung & Văn phong',
+    title: 'Chuẩn hóa cách ghi giờ hành chính',
+    detail: timeOk
+      ? 'Đạt chuẩn: không phát hiện cách ghi giờ tắt (VD: 7h30, 8h00, 23h00).'
+      : `Phát hiện ${informalTimes.length} chỗ ghi giờ chưa chuẩn: ${informalTimes
+          .slice(0, 4)
+          .map((t) => `"${t.match}" → "${t.standard}"`)
+          .join(', ')}.`,
+    severity: timeOk ? 'pass' : 'error',
+    pointsAwarded: timeOk ? 6 : 0,
+    pointsMax: 6,
+    fixLabel: 'Chuẩn hóa giờ (XX giờ XX phút)',
+    applyFix: (d) => ({
+      ...d,
+      blocks: d.blocks.map((b) =>
+        b.type === 'text' ? { ...b, content: standardizeTimeFormat(b.content) } : b
+      ),
+    }),
+  });
+
+  // 6.2 Raw [Bảng nội dung] text detection
+  const hasRawTablePlaceholder = /\[Bảng nội dung\]/i.test(joinedBody);
+  items.push({
+    id: 'nd-raw-table-text',
+    category: 'noi-dung',
+    categoryLabel: 'Nội dung & Văn phong',
+    title: 'Không chứa text bảng thô "[Bảng nội dung]"',
+    detail: hasRawTablePlaceholder
+      ? 'Phát hiện chuỗi "[Bảng nội dung]" dạng text thô chưa được cấu trúc thành block Bảng thực thụ. Hãy dùng nút "+ Thêm bảng" để tạo bảng chuẩn.'
+      : 'Đạt chuẩn: không có text bảng thô.',
+    severity: hasRawTablePlaceholder ? 'error' : 'pass',
+    pointsAwarded: hasRawTablePlaceholder ? 0 : 4,
+    pointsMax: 4,
+  });
+
+  // 6.3 Style & double spaces
   const hasDoubleSpace = /  +/.test(joinedBody);
   const colloquialHits = findColloquialTerms(joinedBody);
-  const styleOk = validParas.length >= 2 && !hasDoubleSpace && colloquialHits.length === 0;
+  const styleOk = lines.length >= 2 && !hasDoubleSpace && colloquialHits.length === 0;
   items.push({
     id: 'nd-style',
     category: 'noi-dung',
     categoryLabel: 'Nội dung & Văn phong',
     title: 'Văn phong hành chính & khoảng trắng sạch',
     detail: styleOk
-      ? `Nội dung gồm ${validParas.length} đoạn mạch lạc, không có khoảng trắng kép hoặc từ khẩu ngữ.`
+      ? `Nội dung gồm ${lines.length} đoạn mạch lạc, không có khoảng trắng kép hoặc từ khẩu ngữ.`
       : [
-          validParas.length < 2 ? 'Nên tách nội dung thành ít nhất 2 đoạn rõ ràng.' : '',
+          lines.length < 2 ? 'Nên tách nội dung thành ít nhất 2 đoạn rõ ràng.' : '',
           hasDoubleSpace ? 'Phát hiện khoảng trắng kép trong nội dung.' : '',
           colloquialHits.length > 0
             ? `Phát hiện từ chưa trang trọng: ${colloquialHits.map((t) => `"${t}"`).join(', ')}.`
@@ -370,40 +425,42 @@ export function auditDocument(doc: ND30Document): AuditResult {
           .filter(Boolean)
           .join(' '),
     severity: styleOk ? 'pass' : 'warning',
-    pointsAwarded: styleOk ? 10 : validParas.length > 0 ? 5 : 0,
-    pointsMax: 10,
+    pointsAwarded: styleOk ? 6 : lines.length > 0 ? 3 : 0,
+    pointsMax: 6,
     fixLabel: 'Chuẩn hóa văn phong & khoảng trắng',
     applyFix: (d) => ({
       ...d,
-      paragraphs: d.paragraphs.map((p) => polishParagraphText(p)),
+      blocks: d.blocks.map((b) =>
+        b.type === 'text'
+          ? {
+              ...b,
+              content: b.content
+                .split('\n')
+                .map((l) => polishParagraphText(l))
+                .join('\n'),
+            }
+          : b
+      ),
     }),
   });
 
-  // 6.3 Quy tắc riêng cho Quyết định: kiểm tra dấu ; và ,/. ở dòng "Căn cứ ..." / "Theo đề nghị ..."
+  // 6.4 Quyết định legal basis punctuation
   if (doc.docType === 'quyet-dinh') {
     const basisIndices: number[] = [];
-    doc.paragraphs.forEach((p, idx) => {
-      const t = p.trim();
-      if (/^(Căn cứ|Theo đề nghị)\s+/i.test(t)) {
-        basisIndices.push(idx);
-      }
+    lines.forEach((l, idx) => {
+      if (/^(Căn cứ|Theo đề nghị)\s+/i.test(l.trim())) basisIndices.push(idx);
     });
     if (basisIndices.length > 0) {
       const lastBasisIdx = basisIndices[basisIndices.length - 1];
       const badLines: string[] = [];
       for (const idx of basisIndices) {
-        const line = doc.paragraphs[idx].trim();
+        const line = lines[idx].trim();
         if (idx === lastBasisIdx) {
-          if (!/[,.;]$/.test(line) || line.endsWith(';')) {
-            // Decree 30 allows "," or "." on the final legal basis line before QUYẾT ĐỊNH:
-            if (!line.endsWith(',') && !line.endsWith('.')) {
-              badLines.push(`Đoạn ${idx + 1} (căn cứ cuối cần kết thúc bằng "," hoặc ".")`);
-            }
+          if (!line.endsWith(',') && !line.endsWith('.')) {
+            badLines.push(`Đoạn ${idx + 1} (căn cứ cuối cần kết thúc bằng "," hoặc ".")`);
           }
-        } else {
-          if (!line.endsWith(';')) {
-            badLines.push(`Đoạn ${idx + 1} (căn cứ giữa cần kết thúc bằng ";")`);
-          }
+        } else if (!line.endsWith(';')) {
+          badLines.push(`Đoạn ${idx + 1} (căn cứ giữa cần kết thúc bằng ";")`);
         }
       }
       const basisOk = badLines.length === 0;
@@ -413,30 +470,100 @@ export function auditDocument(doc: ND30Document): AuditResult {
         categoryLabel: 'Nội dung & Văn phong',
         title: 'Dấu câu phần Căn cứ ban hành (Quyết định)',
         detail: basisOk
-          ? `Đạt chuẩn: ${basisIndices.length} dòng căn cứ/đề nghị có dấu ";" giữa các dòng và "," hoặc "." ở dòng cuối.`
+          ? `Đạt chuẩn: ${basisIndices.length} dòng căn cứ/đề nghị đúng dấu ";" và ","/".".`
           : `Phát hiện lỗi dấu câu ở căn cứ: ${badLines.join('; ')}.`,
         severity: basisOk ? 'pass' : 'warning',
         pointsAwarded: basisOk ? 5 : 2,
         pointsMax: 5,
         fixLabel: 'Chuẩn hóa dấu câu Căn cứ',
         applyFix: (d) => {
-          const next = [...d.paragraphs];
+          let nextBlocks = d.blocks;
+          const all = getParagraphLines(nextBlocks);
           const idxs: number[] = [];
-          next.forEach((p, i) => {
-            if (/^(Căn cứ|Theo đề nghị)\s+/i.test(p.trim())) idxs.push(i);
+          all.forEach((l, i) => {
+            if (/^(Căn cứ|Theo đề nghị)\s+/i.test(l.trim())) idxs.push(i);
           });
           const last = idxs[idxs.length - 1];
           for (const i of idxs) {
-            const clean = next[i].trim().replace(/[,.;]+$/, '');
-            next[i] = i === last ? `${clean},` : `${clean};`;
+            const clean = all[i].trim().replace(/[,.;]+$/, '');
+            nextBlocks = updateTextLineAtGlobalIndex(
+              nextBlocks,
+              i,
+              i === last ? `${clean},` : `${clean};`
+            );
           }
-          return { ...d, paragraphs: next };
+          return { ...d, blocks: nextBlocks };
         },
       });
     }
   }
 
-  // 7. Nơi nhận & Chữ ký (15đ)
+  // 7. Kiểm tra định dạng Bảng biểu (chỉ chạy khi văn bản có block type='table')
+  if (tableBlocks.length > 0) {
+    const emptyHeaderTables: number[] = [];
+    const emptyCellTables: number[] = [];
+    let totalEmptyCells = 0;
+
+    tableBlocks.forEach((tbl, tIdx) => {
+      if (tbl.headers.length === 0 || tbl.headers.some((h) => !h.trim())) {
+        emptyHeaderTables.push(tIdx + 1);
+      }
+      let tblEmpty = 0;
+      if (tbl.rows.length === 0) {
+        emptyCellTables.push(tIdx + 1);
+      } else {
+        for (const r of tbl.rows) {
+          for (let c = 0; c < tbl.headers.length; c++) {
+            if (!(r[c] ?? '').trim()) tblEmpty++;
+          }
+        }
+        if (tblEmpty > 0) {
+          emptyCellTables.push(tIdx + 1);
+          totalEmptyCells += tblEmpty;
+        }
+      }
+    });
+
+    const tablesOk = emptyHeaderTables.length === 0 && emptyCellTables.length === 0;
+    items.push({
+      id: 'nd-table-format',
+      category: 'bang-bieu',
+      categoryLabel: 'Bảng biểu',
+      title: `Cấu trúc & ô dữ liệu bảng biểu (${tableBlocks.length} bảng)`,
+      detail: tablesOk
+        ? `Đạt chuẩn: ${tableBlocks.length} bảng có đầy đủ dòng tiêu đề và ô dữ liệu hợp lệ.`
+        : [
+            emptyHeaderTables.length > 0
+              ? `Bảng ${emptyHeaderTables.join(', ')} thiếu tiêu đề cột.`
+              : '',
+            emptyCellTables.length > 0
+              ? `Bảng ${emptyCellTables.join(', ')} còn ${totalEmptyCells} ô dữ liệu trống bất thường hoặc chưa có hàng dữ liệu.`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' '),
+      severity: emptyHeaderTables.length > 0 ? 'error' : tablesOk ? 'pass' : 'warning',
+      pointsAwarded: tablesOk ? 8 : emptyHeaderTables.length === 0 ? 4 : 0,
+      pointsMax: 8,
+      fixLabel: 'Chuẩn hóa tiêu đề & căn lề bảng',
+      applyFix: (d) => ({
+        ...d,
+        blocks: d.blocks.map((b): ContentBlock => {
+          if (b.type !== 'table') return b;
+          const headers = b.headers.map((h, i) => h.trim() || `Cột ${i + 1}`);
+          const rows = b.rows.filter((r) => r.some((cell) => cell.trim().length > 0));
+          return {
+            ...b,
+            headers,
+            rows: rows.length > 0 ? rows : [headers.map(() => '—')],
+            alignments: headers.map(inferColumnAlignment),
+          };
+        }),
+      }),
+    });
+  }
+
+  // 8. Nơi nhận & Chữ ký (15đ)
   const ccClean = doc.ccList.map((c) => c.trim()).filter(Boolean);
   const hasLuuVT = ccClean.some((c) => /^Lưu:\s*VT/i.test(c));
   const ccMiddleOk =
@@ -483,7 +610,7 @@ export function auditDocument(doc: ND30Document): AuditResult {
       ? `Đầy đủ & đúng quy chuẩn: ${authorityTrim ? `${authorityTrim} / ` : ''}${titleTrim} — ${doc.signerName.trim()}.`
       : [
           !authorityOk
-            ? `Quyền hạn ký "${authorityTrim}" chưa đúng mẫu (cần dạng KT., TL., TUQ., TM. hoặc Q. viết hoa có dấu chấm, VD: "KT. HIỆU TRƯỞNG").`
+            ? `Quyền hạn ký "${authorityTrim}" chưa đúng mẫu (KT., TL., TUQ., TM., Q. viết hoa có dấu chấm).`
             : '',
           !titleOk ? 'Chức vụ người ký cần viết in hoa đầy đủ.' : '',
           !signerNameOk ? 'Thiếu họ tên người ký văn bản.' : '',
@@ -496,9 +623,7 @@ export function auditDocument(doc: ND30Document): AuditResult {
     fixLabel: 'Chuẩn hóa người ký',
     applyFix: (d) => {
       let auth = d.signerAuthority.trim().toUpperCase();
-      if (auth) {
-        auth = auth.replace(/^(KT|TL|TUQ|TM|Q)\s+/, '$1. ');
-      }
+      if (auth) auth = auth.replace(/^(KT|TL|TUQ|TM|Q)\s+/, '$1. ');
       return {
         ...d,
         signerAuthority: auth,
@@ -508,11 +633,10 @@ export function auditDocument(doc: ND30Document): AuditResult {
     },
   });
 
-  // 8. Định dạng vật lý gốc từ file .docx (chỉ chạy khi import từ .docx có physicalMeta)
+  // 9. Định dạng vật lý gốc từ file .docx
   if (doc.physicalMeta) {
     const m = doc.physicalMeta;
 
-    // 8.1 Khổ giấy w:pgSz (A4: ~11906 x 16838 twips, ±50 twips)
     const sizeKnown = m.pageWidthTwip !== undefined && m.pageHeightTwip !== undefined;
     const isA4 =
       sizeKnown &&
@@ -521,7 +645,7 @@ export function auditDocument(doc: ND30Document): AuditResult {
     items.push({
       id: 'phy-page-size',
       category: 'dinh-dang-vat-ly',
-      categoryLabel: 'Định dạng vật lý (.docx)',
+      categoryLabel: 'Định dạng OOXML gốc',
       title: 'Khổ giấy A4 (w:pgSz)',
       detail: isA4
         ? `Đạt chuẩn A4: ${m.pageWidthTwip} × ${m.pageHeightTwip} twips (chuẩn 11906 × 16838 ±50).`
@@ -540,7 +664,6 @@ export function auditDocument(doc: ND30Document): AuditResult {
       }),
     });
 
-    // 8.2 Lề trang w:pgMar (Trên/Dưới 20–25mm [1134–1417], Trái 30–35mm [1701–1984], Phải 15–20mm [850–1134], ±4 twips rounding)
     const marKnown =
       m.marginTopTwip !== undefined &&
       m.marginBottomTwip !== undefined &&
@@ -558,12 +681,12 @@ export function auditDocument(doc: ND30Document): AuditResult {
     items.push({
       id: 'phy-margins',
       category: 'dinh-dang-vat-ly',
-      categoryLabel: 'Định dạng vật lý (.docx)',
+      categoryLabel: 'Định dạng OOXML gốc',
       title: 'Lề trang NĐ30 (w:pgMar: 20–25 / 30–35 / 15–20 mm)',
       detail: marginsOk
         ? `Đạt chuẩn: Trên ${toMm(m.marginTopTwip)}, Dưới ${toMm(m.marginBottomTwip)}, Trái ${toMm(m.marginLeftTwip)}, Phải ${toMm(m.marginRightTwip)}.`
         : marKnown
-          ? `Sai lề trang: Trên ${toMm(m.marginTopTwip)}, Dưới ${toMm(m.marginBottomTwip)}, Trái ${toMm(m.marginLeftTwip)}, Phải ${toMm(m.marginRightTwip)}. Chuẩn NĐ30: Trên/Dưới 20–25mm [1134–1417], Trái 30–35mm [1701–1984], Phải 15–20mm [850–1134].`
+          ? `Sai lề trang: Trên ${toMm(m.marginTopTwip)}, Dưới ${toMm(m.marginBottomTwip)}, Trái ${toMm(m.marginLeftTwip)}, Phải ${toMm(m.marginRightTwip)}.`
           : 'Không tìm thấy thẻ w:pgMar trong word/document.xml.',
       severity: marginsOk ? 'pass' : 'error',
       pointsAwarded: marginsOk ? 5 : 0,
@@ -583,10 +706,8 @@ export function auditDocument(doc: ND30Document): AuditResult {
       }),
     });
 
-    // 8.3 Font Times New Roman (w:rFonts) & cỡ chữ nội dung 13–14pt (w:sz 26–28)
     const fontOk =
-      Boolean(m.primaryFont) &&
-      m.primaryFont!.toLowerCase() === 'times new roman';
+      Boolean(m.primaryFont) && m.primaryFont!.toLowerCase() === 'times new roman';
     const szOk =
       m.bodyFontSizeHalfPt !== undefined &&
       m.bodyFontSizeHalfPt >= 26 &&
@@ -600,7 +721,7 @@ export function auditDocument(doc: ND30Document): AuditResult {
     items.push({
       id: 'phy-font-size',
       category: 'dinh-dang-vat-ly',
-      categoryLabel: 'Định dạng vật lý (.docx)',
+      categoryLabel: 'Định dạng OOXML gốc',
       title: 'Font Times New Roman (w:rFonts) & cỡ chữ 13–14pt (w:sz)',
       detail: typoOk
         ? `Đạt chuẩn: Font "${m.primaryFont}", cỡ chữ nội dung ${ptLabel}.`
@@ -631,7 +752,6 @@ export function auditDocument(doc: ND30Document): AuditResult {
       }),
     });
 
-    // 8.4 Đánh số trang đúng NĐ30 (header*.xml căn giữa + <w:titlePg/>, cảnh báo nếu ở footer)
     const headerNumOk = m.pageNumberInHeader && m.pageNumberHeaderCentered;
     const pageNumFullOk = headerNumOk && m.hasTitlePg && !m.pageNumberInFooter;
     const pageNumWarn = !pageNumFullOk && !m.pageNumberInFooter;
@@ -639,7 +759,7 @@ export function auditDocument(doc: ND30Document): AuditResult {
     items.push({
       id: 'phy-page-number',
       category: 'dinh-dang-vat-ly',
-      categoryLabel: 'Định dạng vật lý (.docx)',
+      categoryLabel: 'Định dạng OOXML gốc',
       title: 'Đánh số trang NĐ30 (lề trên căn giữa, ẩn trang 1)',
       detail: pageNumFullOk
         ? `Đạt chuẩn: Số trang đặt ở header (${m.headerFilesChecked.join(', ')}) căn giữa và có <w:titlePg/> ẩn trang 1.`
@@ -652,9 +772,7 @@ export function auditDocument(doc: ND30Document): AuditResult {
               : !m.pageNumberHeaderCentered
                 ? 'Trường PAGE trong header*.xml chưa căn giữa (w:jc w:val="center").'
                 : '',
-            !m.hasTitlePg
-              ? 'Thiếu thẻ <w:titlePg/> để ẩn số trang ở trang 1.'
-              : '',
+            !m.hasTitlePg ? 'Thiếu thẻ <w:titlePg/> để ẩn số trang ở trang 1.' : '',
           ]
             .filter(Boolean)
             .join(' '),
@@ -677,7 +795,7 @@ export function auditDocument(doc: ND30Document): AuditResult {
     });
   }
 
-  // Split scoring into Thể thức văn bản (0–100) and Định dạng OOXML gốc (0–100 when present)
+  // Normalized 0–100 scoring with 2 distinct sub-scores
   const formatItems = items.filter((i) => i.category !== 'dinh-dang-vat-ly');
   const physicalItems = items.filter((i) => i.category === 'dinh-dang-vat-ly');
 
@@ -697,7 +815,6 @@ export function auditDocument(doc: ND30Document): AuditResult {
   const rawTotalAwarded = items.reduce((acc, item) => acc + item.pointsAwarded, 0);
   const rawTotalMax = items.reduce((acc, item) => acc + item.pointsMax, 0);
   const score = rawTotalMax > 0 ? Math.round((rawTotalAwarded / rawTotalMax) * 100) : 0;
-  const maxScore = 100;
 
   const passCount = items.filter((i) => i.severity === 'pass').length;
   const warningCount = items.filter((i) => i.severity === 'warning').length;
@@ -719,6 +836,9 @@ export function auditDocument(doc: ND30Document): AuditResult {
     { key: 'ngay-thang', label: 'Địa danh & Ngày tháng' },
     { key: 'trich-yeu-kinh-gui', label: 'Trích yếu & Kính gửi' },
     { key: 'noi-dung', label: 'Nội dung & Văn phong' },
+    ...(tableBlocks.length > 0
+      ? [{ key: 'bang-bieu' as const, label: 'Bảng biểu' }]
+      : []),
     { key: 'noi-nhan-chu-ky', label: 'Nơi nhận & Chữ ký' },
     ...(doc.physicalMeta
       ? [{ key: 'dinh-dang-vat-ly' as const, label: 'Định dạng OOXML gốc' }]
@@ -737,7 +857,7 @@ export function auditDocument(doc: ND30Document): AuditResult {
 
   return {
     score,
-    maxScore,
+    maxScore: 100,
     formatScore,
     formatMax: 100,
     physicalScore,
@@ -805,18 +925,22 @@ export function computeItemDiff(
   ];
 
   for (const [b, a] of pairs) {
-    if (b !== a) {
-      return { before: b || '(trống)', after: a || '(trống)' };
+    if (b !== a) return { before: b || '(trống)', after: a || '(trống)' };
+  }
+
+  const beforeLines = getParagraphLines(doc.blocks);
+  const afterLines = getParagraphLines(fixed.blocks);
+  for (let i = 0; i < Math.max(beforeLines.length, afterLines.length); i++) {
+    if ((beforeLines[i] || '') !== (afterLines[i] || '')) {
+      return { before: beforeLines[i] || '(trống)', after: afterLines[i] || '(trống)' };
     }
   }
 
-  // Paragraph diff
-  for (let i = 0; i < Math.max(doc.paragraphs.length, fixed.paragraphs.length); i++) {
-    const bp = doc.paragraphs[i] || '';
-    const ap = fixed.paragraphs[i] || '';
-    if (bp !== ap) {
-      return { before: bp || '(trống)', after: ap || '(trống)' };
-    }
+  if (item.category === 'bang-bieu') {
+    return {
+      before: 'Có tiêu đề trống hoặc ô dữ liệu trống bất thường',
+      after: 'Điền tiêu đề cột, loại bỏ hàng trống, chuẩn hóa căn lề cột',
+    };
   }
 
   return null;
@@ -826,40 +950,76 @@ export function applyStyleSuggestion(
   doc: ND30Document,
   suggestion: StyleSuggestion
 ): ND30Document {
-  const nextParas = [...doc.paragraphs];
+  const lines = getParagraphLines(doc.blocks);
   const idx = suggestion.paragraphIndex;
-  if (idx < 0 || idx >= nextParas.length) return doc;
+  if (idx < 0 || idx >= lines.length) return doc;
 
+  let nextLine = lines[idx];
   if (suggestion.kind === 'spacing') {
-    nextParas[idx] = nextParas[idx].replace(/  +/g, ' ').replace(/\s+([,.;:!?])/g, '$1').trim();
+    nextLine = nextLine.replace(/  +/g, ' ').replace(/\s+([,.;:!?])/g, '$1').trim();
   } else if (suggestion.kind === 'ending') {
-    nextParas[idx] = `${nextParas[idx].trim().replace(/\.\/\.$/, '').replace(/\.+$/, '')}./.`;
+    nextLine = `${nextLine.trim().replace(/\.\/\.$/, '').replace(/\.+$/, '')}./.`;
+  } else if (suggestion.kind === 'time') {
+    nextLine = standardizeTimeFormat(nextLine);
   } else if (suggestion.original) {
-    nextParas[idx] = nextParas[idx].replace(suggestion.original, suggestion.suggested);
+    nextLine = nextLine.replace(suggestion.original, suggestion.suggested);
   }
 
-  return { ...doc, paragraphs: nextParas, updatedAt: new Date().toISOString() };
+  return {
+    ...doc,
+    blocks: updateTextLineAtGlobalIndex(doc.blocks, idx, nextLine),
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 export function applyAllFixes(doc: ND30Document): ND30Document {
-  let current = { ...doc };
+  let current: ND30Document = {
+    ...doc,
+    blocks: doc.blocks.map((b) =>
+      b.type === 'text'
+        ? { ...b }
+        : { ...b, headers: [...b.headers], rows: b.rows.map((r) => [...r]) }
+    ),
+  };
+
   const result = auditDocument(current);
   for (const item of result.items) {
     if (item.severity !== 'pass' && item.applyFix) {
       current = item.applyFix(current);
     }
   }
-  current.paragraphs = current.paragraphs.map((p, idx) => {
-    let cleaned = polishParagraphText(p);
-    if (idx === current.paragraphs.length - 1 && cleaned.length > 0 && !cleaned.endsWith('./.')) {
-      cleaned = `${cleaned.replace(/\.+$/, '')}./.`;
-    }
-    return cleaned;
-  });
+
+  current.blocks = current.blocks.map((b) =>
+    b.type === 'text'
+      ? {
+          ...b,
+          content: b.content
+            .split('\n')
+            .map((l) => polishParagraphText(l))
+            .join('\n'),
+        }
+      : b
+  );
+
+  const lines = getParagraphLines(current.blocks);
+  if (lines.length > 0 && !lines[lines.length - 1].endsWith('./.')) {
+    const trimmed = lines[lines.length - 1].replace(/\.+$/, '');
+    current.blocks = updateTextLineAtGlobalIndex(
+      current.blocks,
+      lines.length - 1,
+      `${trimmed}./.`
+    );
+  }
+
   return { ...current, updatedAt: new Date().toISOString() };
 }
 
-const COLLOQUIAL_REPLACEMENTS: { pattern: RegExp; label: string; replacement: string; reason: string }[] = [
+const COLLOQUIAL_REPLACEMENTS: {
+  pattern: RegExp;
+  label: string;
+  replacement: string;
+  reason: string;
+}[] = [
   {
     pattern: /\bNhờ\b/g,
     label: 'Nhờ',
@@ -925,7 +1085,7 @@ export function polishParagraphText(text: string): string {
     out = out.replace(rule.pattern, rule.replacement);
     rule.pattern.lastIndex = 0;
   }
-  // Standardize dd/mm/yyyy dates inside body prose to "ngày dd tháng m năm yyyy"
+  out = standardizeTimeFormat(out);
   out = out.replace(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g, (_m, dd, mm, yyyy) => {
     const dNum = parseInt(dd, 10);
     const mNum = parseInt(mm, 10);
@@ -938,8 +1098,9 @@ export function polishParagraphText(text: string): string {
 
 export function getStyleSuggestions(doc: ND30Document): StyleSuggestion[] {
   const suggestions: StyleSuggestion[] = [];
+  const lines = getParagraphLines(doc.blocks);
 
-  doc.paragraphs.forEach((p, idx) => {
+  lines.forEach((p, idx) => {
     const polished = polishParagraphText(p);
     if (p.includes('  ')) {
       suggestions.push({
@@ -949,6 +1110,17 @@ export function getStyleSuggestions(doc: ND30Document): StyleSuggestion[] {
         suggested: p.replace(/  +/g, ' ').trim(),
         reason: 'Phát hiện khoảng trắng kép dư thừa trong đoạn văn.',
         kind: 'spacing',
+      });
+    }
+    const timeHits = findInformalTimes(p);
+    if (timeHits.length > 0) {
+      suggestions.push({
+        id: `time-${idx}`,
+        paragraphIndex: idx,
+        original: timeHits.map((t) => t.match).join(', '),
+        suggested: timeHits.map((t) => t.standard).join(', '),
+        reason: 'Chuẩn hóa cách ghi giờ hành chính theo dạng "XX giờ XX phút".',
+        kind: 'time',
       });
     }
     for (const rule of COLLOQUIAL_REPLACEMENTS) {
@@ -974,7 +1146,7 @@ export function getStyleSuggestions(doc: ND30Document): StyleSuggestion[] {
         kind: 'date',
       });
     }
-    if (idx === doc.paragraphs.length - 1 && p.trim().length > 0 && !p.trim().endsWith('./.')) {
+    if (idx === lines.length - 1 && p.trim().length > 0 && !p.trim().endsWith('./.')) {
       suggestions.push({
         id: `end-${idx}`,
         paragraphIndex: idx,
@@ -990,140 +1162,58 @@ export function getStyleSuggestions(doc: ND30Document): StyleSuggestion[] {
 }
 
 export function buildPlainText(doc: ND30Document): string {
-  const lines: string[] = [];
-  lines.push(`${doc.parentAgency} | ${doc.nationalMottoTop}`);
-  lines.push(`${doc.issuingAgency} | ${doc.nationalMottoBottom}`);
-  lines.push(`Số: ${doc.docNumber} | ${formatND30Date(doc)}`);
-  if (doc.docTitle) lines.push(`\n${doc.docTitle}`);
-  if (doc.subject) lines.push(doc.subject);
+  const out: string[] = [];
+  out.push(`${doc.parentAgency} | ${doc.nationalMottoTop}`);
+  out.push(`${doc.issuingAgency} | ${doc.nationalMottoBottom}`);
+  out.push(`Số: ${doc.docNumber} | ${formatND30Date(doc)}`);
+  if (doc.docTitle) out.push(`\n${doc.docTitle}`);
+  if (doc.subject) out.push(doc.subject);
+  if (doc.issuerAuthority) out.push(doc.issuerAuthority);
   if (doc.recipients.length > 0) {
-    lines.push('\nKính gửi:');
-    doc.recipients.forEach((r) => lines.push(`- ${r}`));
+    out.push('\nKính gửi:');
+    doc.recipients.forEach((r) => out.push(`- ${r}`));
   }
-  lines.push('');
-  doc.paragraphs.forEach((p) => lines.push(p));
-  lines.push('\nNơi nhận:');
-  doc.ccList.forEach((c) => lines.push(`- ${c}`));
-  lines.push('');
-  if (doc.signerAuthority) lines.push(doc.signerAuthority);
-  if (doc.signerTitle) lines.push(doc.signerTitle);
-  if (doc.signerName) lines.push(doc.signerName);
-  if (doc.contactNote) lines.push(`\n${doc.contactNote}`);
-  return lines.join('\n');
+  out.push('');
+  for (const b of doc.blocks) {
+    if (b.type === 'text') {
+      out.push(b.content);
+    } else {
+      if (b.caption) out.push(b.caption);
+      out.push(b.headers.join('\t'));
+      b.rows.forEach((r) => out.push(r.join('\t')));
+    }
+  }
+  out.push('\nNơi nhận:');
+  doc.ccList.forEach((c) => out.push(`- ${c}`));
+  out.push('');
+  if (doc.signerAuthority) out.push(doc.signerAuthority);
+  if (doc.signerTitle) out.push(doc.signerTitle);
+  if (doc.signerName) out.push(doc.signerName);
+  if (doc.contactNote) out.push(`\n${doc.contactNote}`);
+  return out.join('\n');
 }
 
-export function buildWordHtml(doc: ND30Document): string {
-  const isCongVan = doc.docType === 'cong-van';
-  const recipientsHtml =
-    doc.recipients.length === 1
-      ? `<p style="margin:0 0 8pt 0;font-size:13pt;"><strong>Kính gửi:</strong> ${escapeHtml(doc.recipients[0])}</p>`
-      : doc.recipients.length > 1
-        ? `<table style="border-collapse:collapse;margin:8pt auto 10pt auto;font-size:13pt;">
-            <tr>
-              <td style="vertical-align:top;padding-right:8pt;white-space:nowrap;">Kính gửi:</td>
-              <td style="vertical-align:top;">${doc.recipients.map((r) => `<div>- ${escapeHtml(r)}</div>`).join('')}</td>
-            </tr>
-          </table>`
-        : '';
-
-  return `<!DOCTYPE html>
-<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
-<head>
-<meta charset="utf-8" />
-<title>${escapeHtml(doc.docNumber)}</title>
-<style>
-  @page { size: A4; margin: 20mm 15mm 20mm 30mm; }
-  body { font-family: "Times New Roman", serif; font-size: 13pt; color: #000; line-height: 1.38; }
-</style>
-</head>
-<body>
-  <table style="width:100%;border-collapse:collapse;text-align:center;">
-    <tr>
-      <td style="width:45%;vertical-align:top;">
-        <div style="font-size:12pt;">${escapeHtml(doc.parentAgency)}</div>
-        <div style="font-size:12pt;font-weight:bold;border-bottom:1px solid #000;display:inline-block;padding-bottom:2pt;">${escapeHtml(doc.issuingAgency)}</div>
-      </td>
-      <td style="width:55%;vertical-align:top;">
-        <div style="font-size:12pt;font-weight:bold;">${escapeHtml(doc.nationalMottoTop)}</div>
-        <div style="font-size:13pt;font-weight:bold;border-bottom:1px solid #000;display:inline-block;padding-bottom:2pt;">${escapeHtml(doc.nationalMottoBottom)}</div>
-      </td>
-    </tr>
-    <tr>
-      <td style="padding-top:10pt;vertical-align:top;">
-        <div style="font-size:13pt;">Số: ${escapeHtml(doc.docNumber)}</div>
-        ${isCongVan ? `<div style="font-size:12pt;margin-top:4pt;">${escapeHtml(doc.subject)}</div>` : ''}
-      </td>
-      <td style="padding-top:10pt;vertical-align:top;font-style:italic;font-size:13pt;">
-        ${escapeHtml(formatND30Date(doc))}
-      </td>
-    </tr>
-  </table>
-  ${
-    !isCongVan
-      ? `<div style="text-align:center;margin-top:16pt;margin-bottom:12pt;">
-          <div style="font-size:14pt;font-weight:bold;">${escapeHtml(doc.docTitle)}</div>
-          <div style="font-size:13pt;font-weight:bold;margin-top:4pt;">${escapeHtml(doc.subject)}</div>
-        </div>`
-      : `<div style="margin-top:14pt;"></div>`
-  }
-  ${recipientsHtml}
-  ${doc.paragraphs
-    .map(
-      (p) =>
-        `<p style="margin:0 0 6pt 0;text-align:justify;text-indent:1.27cm;font-size:13pt;">${escapeHtml(p)}</p>`
-    )
-    .join('')}
-  <table style="width:100%;border-collapse:collapse;margin-top:18pt;">
-    <tr>
-      <td style="width:48%;vertical-align:top;">
-        <div style="font-size:12pt;font-weight:bold;font-style:italic;">Nơi nhận:</div>
-        ${doc.ccList.map((c) => `<div style="font-size:11pt;">- ${escapeHtml(c)}</div>`).join('')}
-      </td>
-      <td style="width:52%;vertical-align:top;text-align:center;">
-        ${doc.signerAuthority ? `<div style="font-size:13pt;font-weight:bold;">${escapeHtml(doc.signerAuthority)}</div>` : ''}
-        <div style="font-size:13pt;font-weight:bold;">${escapeHtml(doc.signerTitle)}</div>
-        <div style="height:56pt;"></div>
-        <div style="font-size:13pt;font-weight:bold;">${escapeHtml(doc.signerName)}</div>
-      </td>
-    </tr>
-  </table>
-  ${
-    doc.contactNote
-      ? `<div style="margin-top:40pt;border-top:1px solid #000;padding-top:4pt;font-size:11pt;">${escapeHtml(doc.contactNote)}</div>`
-      : ''
-  }
-</body>
-</html>`;
-}
-
-export function buildAntigravityPrompt(doc: ND30Document, audit: AuditResult): string {
+export function buildAiReviewPrompt(doc: ND30Document, audit: AuditResult): string {
   const issues = audit.items
     .filter((i) => i.severity !== 'pass')
     .map((i) => `- [${i.severity.toUpperCase()}] ${i.title}: ${i.detail}`)
     .join('\n');
 
-  return `Hãy dùng bộ skill Antigravity (.agents/skills/nd30-auditor và nd30-editor) để rà soát và hoàn thiện văn bản sau theo Nghị định 30/2020/NĐ-CP:
+  const lines = getParagraphLines(doc.blocks);
+  return `Hãy rà soát và hoàn thiện văn bản sau theo Nghị định 30/2020/NĐ-CP:
 
 - Loại văn bản: ${doc.docType}
 - Số hiệu: ${doc.docNumber}
 - Cơ quan: ${doc.parentAgency} / ${doc.issuingAgency}
 - Địa danh, ngày tháng: ${formatND30Date(doc)}
 - Trích yếu: ${doc.subject}
-- Điểm đánh giá tự động hiện tại: ${audit.score}/${audit.maxScore} (${audit.grade})
+- Điểm đánh giá hiện tại: ${audit.score}/100 (Thể thức: ${audit.formatScore}/100${audit.physicalScore !== undefined ? `, OOXML: ${audit.physicalScore}/100` : ''})
 
 Các lỗi/cảnh báo cần xử lý:
 ${issues || '- Không có lỗi thể thức nghiêm trọng.'}
 
 Nội dung hiện tại:
-${doc.paragraphs.map((p, i) => `${i + 1}. ${p}`).join('\n')}
+${lines.map((p, i) => `${i + 1}. ${p}`).join('\n')}
 
 Yêu cầu: Giữ nguyên thông tin sự kiện, thời gian, địa điểm, email/SĐT; trả về bản đã chuẩn hóa văn phong hành chính.`;
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
