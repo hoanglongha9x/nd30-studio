@@ -76,20 +76,42 @@
   outline-offset: -1px;
 }
 
-/* Clean scrollbars */
+/* Clean slim scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.35);
+  background: rgba(100, 116, 139, 0.32);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(100, 116, 139, 0.55);
+}
+
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
+}
+
+/* Temporary highlight flash when jumping from editor block to A4 preview */
+@keyframes nd30PreviewFlash {
+  0% {
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.55);
+    background-color: rgba(79, 70, 229, 0.08);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(79, 70, 229, 0);
+    background-color: transparent;
+  }
+}
+
+.nd30-preview-flash {
+  animation: nd30PreviewFlash 1.2s ease-out;
+  border-radius: 4px;
 }
 
 /* Print only the A4 Decree 30 document */

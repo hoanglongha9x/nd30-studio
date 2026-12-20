@@ -5,6 +5,7 @@ import {
   AlignRight,
   ArrowDown,
   ArrowUp,
+  Eye,
   GripVertical,
   Plus,
   Scissors,
@@ -27,6 +28,7 @@ import {
 interface BlockEditorProps {
   blocks: ContentBlock[];
   onChange: (next: ContentBlock[]) => void;
+  onJumpToPreview?: (blockId: string) => void;
 }
 
 function AutoResizeTextarea({
@@ -89,7 +91,11 @@ function AutoResizeTextarea({
 
 const ALIGN_CYCLE: TableAlignment[] = ['left', 'center', 'right'];
 
-export function BlockEditor({ blocks, onChange }: BlockEditorProps) {
+export function BlockEditor({
+  blocks,
+  onChange,
+  onJumpToPreview,
+}: BlockEditorProps) {
   const cursorPositionsRef = useRef<Record<string, number>>({});
   const tableRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [focusTableId, setFocusTableId] = useState<string | null>(null);
@@ -248,6 +254,18 @@ export function BlockEditor({ blocks, onChange }: BlockEditorProps) {
                     <Type className="h-3 w-3" /> Khối văn bản #{bIdx + 1}
                   </span>
                   <div className="flex items-center gap-1">
+                    {onJumpToPreview && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToPreview(block.id)}
+                        className="rounded p-1 hover:bg-indigo-500/15 cursor-pointer"
+                        style={{ color: 'var(--accent)' }}
+                        title="Cuộn xem trước tới mục này"
+                        aria-label="Cuộn xem trước tới mục này"
+                      >
+                        <Eye className="h-3 w-3" />
+                      </button>
+                    )}
                     {canMoveUp && (
                       <button
                         type="button"
@@ -429,6 +447,18 @@ export function BlockEditor({ blocks, onChange }: BlockEditorProps) {
                   <Table2 className="h-3.5 w-3.5" /> Bảng biểu #{bIdx + 1} ({block.rows.length}×{block.headers.length})
                 </span>
                 <div className="flex items-center gap-1">
+                  {onJumpToPreview && (
+                    <button
+                      type="button"
+                      onClick={() => onJumpToPreview(block.id)}
+                      className="rounded p-1 hover:bg-indigo-500/15 cursor-pointer"
+                      style={{ color: 'var(--accent)' }}
+                      title="Cuộn xem trước tới bảng này"
+                      aria-label="Cuộn xem trước tới bảng này"
+                    >
+                      <Eye className="h-3 w-3" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={addRow}
@@ -492,10 +522,10 @@ export function BlockEditor({ blocks, onChange }: BlockEditorProps) {
               />
 
               <div
-                className="overflow-x-auto rounded-lg border"
+                className="thin-scroll overflow-x-auto rounded-lg border"
                 style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)' }}
               >
-                <table className="w-full border-collapse text-[11px]">
+                <table className="w-max min-w-full border-collapse text-[11px]">
                   <thead>
                     <tr style={{ backgroundColor: 'var(--surface-subtle)' }}>
                       {block.headers.map((h, cIdx) => {
@@ -509,7 +539,7 @@ export function BlockEditor({ blocks, onChange }: BlockEditorProps) {
                         return (
                           <th
                             key={cIdx}
-                            className="border-b border-r p-1.5 min-w-[90px] align-top"
+                            className="border-b border-r p-1.5 min-w-[110px] align-top"
                             style={{ borderColor: 'var(--border)' }}
                           >
                             <div className="flex items-center gap-1">
@@ -551,7 +581,7 @@ export function BlockEditor({ blocks, onChange }: BlockEditorProps) {
                         {block.headers.map((_, cIdx) => (
                           <td
                             key={cIdx}
-                            className="border-b border-r p-1"
+                            className="border-b border-r p-1 min-w-[110px]"
                             style={{ borderColor: 'var(--border)' }}
                           >
                             <input

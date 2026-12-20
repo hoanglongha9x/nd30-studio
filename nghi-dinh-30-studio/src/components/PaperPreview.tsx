@@ -126,7 +126,11 @@ export function PaperPreview({
                 const colCount = Math.max(1, block.headers.length);
                 const fontClass = colCount > 5 ? 'text-[10.5pt]' : 'text-[12pt]';
                 return (
-                  <div key={block.id} className="my-[10pt] w-full overflow-hidden">
+                  <div
+                    key={block.id}
+                    data-preview-block-id={block.id}
+                    className="my-[10pt] w-full overflow-hidden"
+                  >
                     {block.caption?.trim() && (
                       <div className="mb-[4pt] text-center text-[12pt] font-bold italic">
                         {block.caption.trim()}
@@ -184,7 +188,11 @@ export function PaperPreview({
                 .filter((l) => l.trim().length > 0);
 
               return (
-                <div key={block.id} className="space-y-[6pt]">
+                <div
+                  key={block.id}
+                  data-preview-block-id={block.id}
+                  className="space-y-[6pt]"
+                >
                   {lines.map((rawLine, lIdx) => {
                     const trimmed = rawLine.trim();
                     if (isQD && /^QUYẾT ĐỊNH:?$/i.test(trimmed)) {

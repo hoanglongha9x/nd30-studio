@@ -113,6 +113,7 @@ export default function App() {
   const [lastAutoSaved, setLastAutoSaved] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
+  const previewScrollRef = useRef<HTMLDivElement | null>(null);
 
   const doc = useMemo(
     () => drafts.find((d) => d.id === activeDocId) || drafts[0] || SAMPLE_CONG_VAN_DOC,
@@ -323,6 +324,19 @@ export default function App() {
     }
   };
 
+  const handleJumpToPreview = (blockId: string) => {
+    const container = previewScrollRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(
+      `[data-preview-block-id="${CSS.escape(blockId)}"]`
+    );
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    target.classList.remove('nd30-preview-flash');
+    void target.offsetWidth; // trigger reflow to restart highlight animation
+    target.classList.add('nd30-preview-flash');
+  };
+
   const scoreTone =
     audit.score >= 95
       ? '#059669'
@@ -337,11 +351,17 @@ export default function App() {
     { id: 'audit', label: 'Đánh giá', icon: ShieldCheck, badge: `${audit.score}` },
   ];
 
+  const isSplitPane = tab === 'compose';
+
   return (
-    <div className="min-h-screen flex flex-col">
+    <div
+      className={`min-h-screen flex flex-col ${
+        isSplitPane ? 'lg:h-screen lg:overflow-hidden' : ''
+      }`}
+    >
       {/* Clean Sticky Header */}
       <header
-        className="no-print sticky top-0 z-40 border-b backdrop-blur-md"
+        className="no-print shrink-0 sticky top-0 z-40 border-b backdrop-blur-md"
         style={{
           backgroundColor: dark ? 'rgba(15, 17, 21, 0.88)' : 'rgba(255, 255, 255, 0.9)',
           borderColor: 'var(--border)',
@@ -431,11 +451,15 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="no-print flex-1 mx-auto w-full max-w-[1440px] px-4 sm:px-6 py-5 sm:py-6">
+      <main
+        className={`no-print flex-1 min-h-0 mx-auto w-full max-w-[1440px] px-4 sm:px-6 ${
+          isSplitPane ? 'py-3 lg:py-4 flex flex-col lg:overflow-hidden' : 'py-5 sm:py-6'
+        }`}
+      >
         {tab === 'compose' && (
-          <div className="space-y-4">
+          <div className="flex-1 min-h-0 flex flex-col gap-3">
             {/* Top Template & Upload Bar */}
-            <div className="nd30-surface rounded-2xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="shrink-0 nd30-surface rounded-2xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold mr-1" style={{ color: 'var(--text-muted)' }}>
                   Mẫu văn bản:
@@ -501,7 +525,7 @@ export default function App() {
             </div>
 
             {/* Recent Drafts & JSON Backup Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-faint)' }}>
                   Văn bản gần đây ({drafts.length}):
@@ -561,10 +585,10 @@ export default function App() {
               </div>
             </div>
 
-            {/* Split Pane: Compact Form + BlockEditor | Live A4 Preview */}
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-              {/* Left Form */}
-              <div className="xl:col-span-5 nd30-surface rounded-2xl p-5 space-y-4">
+            {/* Independent Split Pane: Left Scrollable Editor | Right Scrollable A4 Preview */}
+            <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+              {/* Left Form (independent vertical scroll on lg+) */}
+              <div className="thin-scroll lg:col-span-5 lg:h-full lg:min-h-0 lg:overflow-y-auto overscroll-contain nd30-surface rounded-2xl p-4 sm:p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="text-sm font-bold">Thông tin thể thức văn bản</h2>
                   <select
@@ -709,6 +733,7 @@ export default function App() {
                   onChange={(blocks) =>
                     updateDoc({ ...doc, blocks, updatedAt: new Date().toISOString() })
                   }
+                  onJumpToPreview={handleJumpToPreview}
                 />
 
                 <div>
@@ -759,12 +784,20 @@ export default function App() {
                     onChange={(v) => updateDoc({ ...doc, contactNote: v })}
                   />
                 </div>
+
+                {/* Inline compact footer inside left scroll pane on lg+ so window never overflows */}
+                <div
+                  className="hidden lg:block pt-3 border-t text-center text-[11px]"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-faint)' }}
+                >
+                  ND30 Studio · Soạn thảo & Chuẩn hóa văn bản theo Nghị định 30/2020/NĐ-CP
+                </div>
               </div>
 
-              {/* Right Live A4 Preview */}
-              <div className="xl:col-span-7 nd30-surface rounded-2xl overflow-hidden flex flex-col">
+              {/* Right Live A4 Preview (independent scroll container on lg+) */}
+              <div className="lg:col-span-7 lg:h-full lg:min-h-0 nd30-surface rounded-2xl overflow-hidden flex flex-col">
                 <div
-                  className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b"
+                  className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b"
                   style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-subtle)' }}
                 >
                   <div className="flex items-center gap-2">
@@ -833,7 +866,8 @@ export default function App() {
                 </div>
 
                 <div
-                  className="overflow-auto p-5 sm:p-6 flex justify-center"
+                  ref={previewScrollRef}
+                  className="thin-scroll flex-1 min-h-0 overflow-auto overscroll-contain p-5 sm:p-6 flex justify-center items-start"
                   style={{ backgroundColor: dark ? '#111318' : '#e5e7eb' }}
                 >
                   <PaperPreview
@@ -864,9 +898,11 @@ export default function App() {
         <PaperPreview doc={doc} scale={1} />
       </div>
 
-      {/* Clean Product Footer */}
+      {/* Clean Product Footer (hidden on desktop split-pane where it lives inside the left pane) */}
       <footer
-        className="no-print border-t py-4 px-4 sm:px-6 text-center text-xs"
+        className={`no-print border-t py-4 px-4 sm:px-6 text-center text-xs ${
+          isSplitPane ? 'lg:hidden' : ''
+        }`}
         style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
       >
         ND30 Studio · Soạn thảo & Chuẩn hóa văn bản theo Nghị định 30/2020/NĐ-CP
