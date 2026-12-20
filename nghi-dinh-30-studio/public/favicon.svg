@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <rect width="64" height="64" rx="16" fill="#4F46E5"/>
+  <!-- Document sheet with folded top-right corner -->
+  <path d="M18 13C18 11.3431 19.3431 10 21 10H36L46 20V51C46 52.6569 44.6569 54 43 54H21C19.3431 54 18 52.6569 18 51V13Z" fill="#FFFFFF"/>
+  <path d="M36 10L46 20H39C37.3431 20 36 18.6569 36 17V10Z" fill="#C7D2FE"/>
+  <!-- Document lines -->
+  <rect x="24" y="25" width="16" height="2.8" rx="1.4" fill="#6366F1"/>
+  <rect x="24" y="31.5" width="16" height="2.5" rx="1.25" fill="#CBD5E1"/>
+  <rect x="24" y="37.5" width="11" height="2.5" rx="1.25" fill="#CBD5E1"/>
+  <!-- Green compliance checkmark badge -->
+  <circle cx="44.5" cy="44.5" r="11.5" fill="#10B981" stroke="#4F46E5" stroke-width="2.5"/>
+  <path d="M39.5 44.7L43 48.2L49.8 41.2" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

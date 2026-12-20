@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { X, Building2, Check, Save } from 'lucide-react';
 import type { OrgProfile } from '../types/nd30.ts';
-import { LogoControlPanel } from './LogoControlPanel.tsx';
 
 export const ORG_PROFILE_STORAGE = 'nd30_studio_org_profile_v1';
 
@@ -138,12 +137,6 @@ export function OrgProfileModal({
               onChange={(v) => setField('contactPhone', v)}
             />
           </div>
-
-          <LogoControlPanel
-            logo={form.logo}
-            title="Logo mặc định của đơn vị"
-            onChange={(logo) => setForm((prev) => ({ ...prev, logo }))}
-          />
 
           <div
             className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t"

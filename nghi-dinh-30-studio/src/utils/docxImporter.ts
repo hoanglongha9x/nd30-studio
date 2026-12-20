@@ -45,13 +45,19 @@ function getAttr(tagAttrs: string, attrName: string): string | undefined {
 }
 
 function extractParagraphText(pXml: string): string {
-  const hasNumPr = /<w:numPr(?:\s|>|\/)/.test(pXml);
+  // Strip any embedded drawing/picture/logo objects so header agency text stays pure Decree 30
+  const cleanedXml = pXml
+    .replace(/<w:drawing\b[\s\S]*?<\/w:drawing>/g, '')
+    .replace(/<w:pict\b[\s\S]*?<\/w:pict>/g, '')
+    .replace(/<w:object\b[\s\S]*?<\/w:object>/g, '');
+
+  const hasNumPr = /<w:numPr(?:\s|>|\/)/.test(cleanedXml);
   const parts: string[] = [];
 
   const tokenRegex =
     /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab(?:\s[^>]*)?\/>|<w:br(?:\s[^>]*)?\/>|<w:cr(?:\s[^>]*)?\/>/g;
   let match: RegExpExecArray | null;
-  while ((match = tokenRegex.exec(pXml)) !== null) {
+  while ((match = tokenRegex.exec(cleanedXml)) !== null) {
     if (match[1] !== undefined) {
       parts.push(decodeXmlEntities(match[1]));
     } else if (match[0].startsWith('<w:tab')) {

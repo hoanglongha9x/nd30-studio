@@ -37,7 +37,6 @@ import { importDocxFile } from './utils/docxImporter.ts';
 import { migrateLegacyDocument } from './utils/blocks.ts';
 import { PaperPreview } from './components/PaperPreview.tsx';
 import { BlockEditor } from './components/BlockEditor.tsx';
-import { LogoControlPanel } from './components/LogoControlPanel.tsx';
 import { AuditView, type ImportBannerInfo } from './components/AuditView.tsx';
 import {
   DEFAULT_ORG_PROFILE,
@@ -48,6 +47,20 @@ import {
 const STORAGE_DRAFTS_KEY = 'nd30_studio_drafts_v2';
 const LEGACY_DRAFTS_KEY = 'nd30_studio_drafts_v1';
 const STORAGE_THEME_KEY = 'nd30_studio_theme_v1';
+
+function sanitizeOrgProfile(raw: Partial<OrgProfile> & { logo?: unknown }): OrgProfile {
+  return {
+    parentAgency: raw.parentAgency ?? DEFAULT_ORG_PROFILE.parentAgency,
+    issuingAgency: raw.issuingAgency ?? DEFAULT_ORG_PROFILE.issuingAgency,
+    shortCode: raw.shortCode ?? DEFAULT_ORG_PROFILE.shortCode,
+    location: raw.location ?? DEFAULT_ORG_PROFILE.location,
+    signerAuthority: raw.signerAuthority ?? DEFAULT_ORG_PROFILE.signerAuthority,
+    signerTitle: raw.signerTitle ?? DEFAULT_ORG_PROFILE.signerTitle,
+    signerName: raw.signerName ?? DEFAULT_ORG_PROFILE.signerName,
+    contactEmail: raw.contactEmail ?? DEFAULT_ORG_PROFILE.contactEmail,
+    contactPhone: raw.contactPhone ?? DEFAULT_ORG_PROFILE.contactPhone,
+  };
+}
 
 export default function App() {
   const [dark, setDark] = useState<boolean>(() => {
@@ -89,7 +102,9 @@ export default function App() {
   const [orgProfile, setOrgProfile] = useState<OrgProfile>(() => {
     try {
       const raw = localStorage.getItem(ORG_PROFILE_STORAGE);
-      if (raw) return { ...DEFAULT_ORG_PROFILE, ...(JSON.parse(raw) as Partial<OrgProfile>) };
+      if (raw) {
+        return sanitizeOrgProfile(JSON.parse(raw) as Partial<OrgProfile> & { logo?: unknown });
+      }
     } catch {
       // ignore
     }
@@ -157,7 +172,6 @@ export default function App() {
       signerTitle: profile.signerTitle,
       signerName: profile.signerName,
       contactNote: contactLine,
-      logo: profile.logo ? { ...profile.logo } : base.logo,
       updatedAt: new Date().toISOString(),
     };
   };
@@ -215,7 +229,9 @@ export default function App() {
         orgProfile?: OrgProfile;
       };
       if (parsed.orgProfile) {
-        setOrgProfile({ ...DEFAULT_ORG_PROFILE, ...parsed.orgProfile });
+        setOrgProfile(
+          sanitizeOrgProfile(parsed.orgProfile as Partial<OrgProfile> & { logo?: unknown })
+        );
       }
       if (Array.isArray(parsed.drafts) && parsed.drafts.length > 0) {
         const migrated = parsed.drafts.map((item) => migrateLegacyDocument(item));
@@ -334,14 +350,13 @@ export default function App() {
         <div className="mx-auto max-w-[1440px] px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           {/* Brand */}
           <div className="flex items-center gap-3 min-w-0">
-            <div
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white font-extrabold text-xs shadow-sm"
-              style={{
-                background: 'linear-gradient(135deg, #4f46e5 0%, #6366f1 100%)',
-              }}
-            >
-              NĐ30
-            </div>
+            <img
+              src="/favicon.svg"
+              alt="ND30 Studio"
+              width={36}
+              height={36}
+              className="h-9 w-9 shrink-0 rounded-xl shadow-sm"
+            />
             <div className="min-w-0">
               <div className="text-sm font-extrabold truncate leading-tight">
                 ND30 Studio
@@ -606,15 +621,6 @@ export default function App() {
                     onChange={(v) => updateDoc({ ...doc, issuingAgency: v })}
                   />
                 </div>
-
-                {/* Logo tiêu đề (per-document override) */}
-                <LogoControlPanel
-                  logo={doc.logo}
-                  compact
-                  onChange={(logo) =>
-                    updateDoc({ ...doc, logo, updatedAt: new Date().toISOString() })
-                  }
-                />
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="col-span-2">

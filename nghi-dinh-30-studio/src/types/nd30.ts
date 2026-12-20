@@ -8,17 +8,6 @@ export type DocType =
 
 export type TableAlignment = 'left' | 'center' | 'right';
 
-export type LogoPosition = 'top-left' | 'above-org' | 'left-of-org';
-
-export interface LogoConfig {
-  enabled: boolean;
-  dataUrl: string;
-  widthPx: number;
-  heightPx: number;
-  position: LogoPosition;
-  heightMm: number;
-}
-
 export type ContentBlock =
   | { id: string; type: 'text'; content: string }
   | {
@@ -64,7 +53,6 @@ export interface OrgProfile {
   signerName: string;
   contactEmail: string;
   contactPhone: string;
-  logo?: LogoConfig;
 }
 
 export interface ND30Document {
@@ -103,8 +91,6 @@ export interface ND30Document {
   updatedAt: string;
   /** Optional physical OOXML formatting metadata extracted from uploaded .docx */
   physicalMeta?: DocxPhysicalMeta;
-  /** Optional unit identity logo configuration */
-  logo?: LogoConfig;
 }
 
 export type AuditSeverity = 'pass' | 'warning' | 'error';
