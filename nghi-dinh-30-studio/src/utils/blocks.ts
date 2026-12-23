@@ -1,18 +1,54 @@
 import type {
   ContentBlock,
+  LineStyleOverride,
   ND30Document,
   TableAlignment,
+  TableCellData,
 } from '../types/nd30.ts';
 
 let seq = 0;
+
+export const TWIPS_PER_MM = 56.6929;
+export const MIN_COLUMN_WIDTH_PCT = 8;
 
 export function makeBlockId(prefix: 'txt' | 'tbl'): string {
   seq++;
   return `${prefix}-${Date.now().toString(36)}-${seq}`;
 }
 
-export function makeTextBlock(content = ''): ContentBlock {
-  return { id: makeBlockId('txt'), type: 'text', content };
+export function mmToTwips(mm: number): number {
+  return Math.round(mm * 56.69);
+}
+
+export function twipsToMm(twips: number): number {
+  return +(twips / TWIPS_PER_MM).toFixed(1);
+}
+
+export function makeTextBlock(
+  content = '',
+  lineStyles?: Record<number, LineStyleOverride>
+): ContentBlock {
+  return {
+    id: makeBlockId('txt'),
+    type: 'text',
+    content,
+    lineStyles: lineStyles ? { ...lineStyles } : undefined,
+  };
+}
+
+export function makeTableCell(
+  text = '',
+  options?: Omit<TableCellData, 'text'>
+): TableCellData {
+  return {
+    text,
+    ...(options?.colSpan && options.colSpan > 1 ? { colSpan: options.colSpan } : {}),
+    ...(options?.rowSpan && options.rowSpan > 1 ? { rowSpan: options.rowSpan } : {}),
+    ...(options?.mergedInto ? { mergedInto: true } : {}),
+    ...(options?.bold !== undefined ? { bold: options.bold } : {}),
+    ...(options?.italic !== undefined ? { italic: options.italic } : {}),
+    ...(options?.align ? { align: options.align } : {}),
+  };
 }
 
 export function inferColumnAlignment(header: string): TableAlignment {
@@ -30,20 +66,6 @@ export function inferColumnAlignment(header: string): TableAlignment {
   return 'left';
 }
 
-export const TWIPS_PER_MM = 56.6929;
-export const MIN_COLUMN_WIDTH_PCT = 8;
-
-export function mmToTwips(mm: number): number {
-  return Math.round(mm * 56.69);
-}
-
-export function twipsToMm(twips: number): number {
-  return +(twips / TWIPS_PER_MM).toFixed(1);
-}
-
-/**
- * Generates equal column width percentages summing to exactly 100.
- */
 export function evenColumnWidths(colCount: number): number[] {
   const safe = Math.max(1, colCount);
   const base = Math.floor((100 / safe) * 10) / 10;
@@ -53,10 +75,6 @@ export function evenColumnWidths(colCount: number): number[] {
   return arr;
 }
 
-/**
- * Normalizes column width percentages so count matches `colCount`,
- * every column is >= MIN_COLUMN_WIDTH_PCT (8%), and sum equals 100.
- */
 export function normalizeColumnWidths(
   widths: number[] | undefined,
   colCount: number
@@ -77,10 +95,6 @@ export function normalizeColumnWidths(
   return out;
 }
 
-/**
- * Resizes column `colIndex` by `deltaPct` while compensating column `colIndex + 1`,
- * keeping both columns >= minPct (8%) and preserving total sum of 100%.
- */
 export function resizeAdjacentColumns(
   widths: number[],
   colIndex: number,
@@ -99,29 +113,35 @@ export function resizeAdjacentColumns(
   return copy;
 }
 
-export function makeTableBlock(
-  headers: string[] = ['STT', 'Nội dung', 'Ghi chú'],
-  rows: string[][] = [['1', '', '']],
-  caption?: string,
-  alignments?: TableAlignment[],
+export function cloneTableRows(rows: TableCellData[][]): TableCellData[][] {
+  return rows.map((r) => r.map((c) => ({ ...c })));
+}
+
+export function getTableColCount(rows: TableCellData[][]): number {
+  if (rows.length === 0) return 0;
+  return Math.max(...rows.map((r) => r.length));
+}
+
+export function makeTableBlockFromCells(
+  rows: TableCellData[][],
   options?: {
+    caption?: string;
+    hasHeaderRow?: boolean;
     columnWidths?: number[];
     rowHeights?: number[];
     bordered?: boolean;
   }
-): ContentBlock {
-  const colCount = Math.max(1, headers.length);
-  const normHeaders = Array.from({ length: colCount }, (_, i) => headers[i] ?? '');
-  const normRows = rows.map((row) =>
-    Array.from({ length: colCount }, (_, i) => row[i] ?? '')
+): Extract<ContentBlock, { type: 'table' }> {
+  const rowCount = Math.max(1, rows.length);
+  const colCount = Math.max(1, getTableColCount(rows));
+  const normRows: TableCellData[][] = Array.from({ length: rowCount }, (_, r) =>
+    Array.from({ length: colCount }, (_, c) => {
+      const cell = rows[r]?.[c];
+      return cell ? { ...cell } : makeTextCell('');
+    })
   );
-  const normAligns = Array.from(
-    { length: colCount },
-    (_, i) => alignments?.[i] ?? inferColumnAlignment(normHeaders[i])
-  );
-  const totalRows = 1 + normRows.length;
   const normHeights = options?.rowHeights
-    ? Array.from({ length: totalRows }, (_, i) => {
+    ? Array.from({ length: rowCount }, (_, i) => {
         const h = options.rowHeights![i];
         return typeof h === 'number' && h > 0 ? +h.toFixed(1) : 0;
       })
@@ -130,10 +150,9 @@ export function makeTableBlock(
   return {
     id: makeBlockId('tbl'),
     type: 'table',
-    caption,
-    headers: normHeaders,
+    caption: options?.caption,
     rows: normRows,
-    alignments: normAligns,
+    hasHeaderRow: options?.hasHeaderRow ?? false,
     columnWidths: options?.columnWidths
       ? normalizeColumnWidths(options.columnWidths, colCount)
       : undefined,
@@ -142,25 +161,195 @@ export function makeTableBlock(
   };
 }
 
+function makeTextCell(text: string): TableCellData {
+  return { text };
+}
+
+/**
+ * Convenience helper creating a standard administrative table with a bold centered header row.
+ */
+export function makeTableBlock(
+  headers: string[] = ['STT', 'Nội dung', 'Ghi chú'],
+  dataRows: string[][] = [['1', '', '']],
+  caption?: string,
+  alignments?: TableAlignment[],
+  options?: {
+    hasHeaderRow?: boolean;
+    columnWidths?: number[];
+    rowHeights?: number[];
+    bordered?: boolean;
+  }
+): Extract<ContentBlock, { type: 'table' }> {
+  const colCount = Math.max(1, headers.length);
+  const colAligns = Array.from(
+    { length: colCount },
+    (_, i) => alignments?.[i] ?? inferColumnAlignment(headers[i] ?? '')
+  );
+
+  const headerCells: TableCellData[] = Array.from({ length: colCount }, (_, c) => ({
+    text: headers[c] ?? '',
+    bold: true,
+    align: 'center',
+  }));
+
+  const bodyCells: TableCellData[][] = dataRows.map((row) =>
+    Array.from({ length: colCount }, (_, c) => ({
+      text: row[c] ?? '',
+      align: colAligns[c],
+    }))
+  );
+
+  return makeTableBlockFromCells([headerCells, ...bodyCells], {
+    caption,
+    hasHeaderRow: options?.hasHeaderRow ?? true,
+    columnWidths: options?.columnWidths,
+    rowHeights: options?.rowHeights,
+    bordered: options?.bordered,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Cell merge / split operations
+// ---------------------------------------------------------------------------
+
+export function canMergeRight(
+  rows: TableCellData[][],
+  r: number,
+  c: number
+): boolean {
+  const cell = rows[r]?.[c];
+  if (!cell || cell.mergedInto) return false;
+  const colSpan = cell.colSpan ?? 1;
+  const rowSpan = cell.rowSpan ?? 1;
+  const nextCol = c + colSpan;
+  const right = rows[r]?.[nextCol];
+  if (!right || right.mergedInto) return false;
+  return (right.rowSpan ?? 1) === rowSpan;
+}
+
+export function mergeCellRight(
+  rows: TableCellData[][],
+  r: number,
+  c: number
+): TableCellData[][] {
+  if (!canMergeRight(rows, r, c)) return rows;
+  const next = cloneTableRows(rows);
+  const origin = next[r][c];
+  const colSpan = origin.colSpan ?? 1;
+  const rowSpan = origin.rowSpan ?? 1;
+  const nextCol = c + colSpan;
+  const right = next[r][nextCol];
+  const rightColSpan = right.colSpan ?? 1;
+
+  const combinedText = [origin.text, right.text]
+    .filter((s) => s.trim().length > 0)
+    .join('\n');
+
+  origin.text = combinedText;
+  origin.colSpan = colSpan + rightColSpan;
+
+  for (let rr = r; rr < r + rowSpan; rr++) {
+    for (let cc = nextCol; cc < nextCol + rightColSpan; cc++) {
+      if (next[rr]?.[cc]) {
+        next[rr][cc] = { text: '', mergedInto: true };
+      }
+    }
+  }
+  return next;
+}
+
+export function canMergeDown(
+  rows: TableCellData[][],
+  r: number,
+  c: number
+): boolean {
+  const cell = rows[r]?.[c];
+  if (!cell || cell.mergedInto) return false;
+  const colSpan = cell.colSpan ?? 1;
+  const rowSpan = cell.rowSpan ?? 1;
+  const nextRow = r + rowSpan;
+  const below = rows[nextRow]?.[c];
+  if (!below || below.mergedInto) return false;
+  return (below.colSpan ?? 1) === colSpan;
+}
+
+export function mergeCellDown(
+  rows: TableCellData[][],
+  r: number,
+  c: number
+): TableCellData[][] {
+  if (!canMergeDown(rows, r, c)) return rows;
+  const next = cloneTableRows(rows);
+  const origin = next[r][c];
+  const colSpan = origin.colSpan ?? 1;
+  const rowSpan = origin.rowSpan ?? 1;
+  const nextRow = r + rowSpan;
+  const below = next[nextRow][c];
+  const belowRowSpan = below.rowSpan ?? 1;
+
+  const combinedText = [origin.text, below.text]
+    .filter((s) => s.trim().length > 0)
+    .join('\n');
+
+  origin.text = combinedText;
+  origin.rowSpan = rowSpan + belowRowSpan;
+
+  for (let rr = nextRow; rr < nextRow + belowRowSpan; rr++) {
+    for (let cc = c; cc < c + colSpan; cc++) {
+      if (next[rr]?.[cc]) {
+        next[rr][cc] = { text: '', mergedInto: true };
+      }
+    }
+  }
+  return next;
+}
+
+export function splitCell(
+  rows: TableCellData[][],
+  r: number,
+  c: number
+): TableCellData[][] {
+  const cell = rows[r]?.[c];
+  if (!cell || cell.mergedInto) return rows;
+  const colSpan = cell.colSpan ?? 1;
+  const rowSpan = cell.rowSpan ?? 1;
+  if (colSpan <= 1 && rowSpan <= 1) return rows;
+
+  const next = cloneTableRows(rows);
+  const origin = next[r][c];
+  delete origin.colSpan;
+  delete origin.rowSpan;
+
+  for (let rr = r; rr < r + rowSpan; rr++) {
+    for (let cc = c; cc < c + colSpan; cc++) {
+      if (rr === r && cc === c) continue;
+      if (next[rr]?.[cc]) {
+        next[rr][cc] = {
+          text: '',
+          align: origin.align,
+          bold: origin.bold,
+          italic: origin.italic,
+        };
+      }
+    }
+  }
+  return next;
+}
+
+// ---------------------------------------------------------------------------
+// Cursor split, table insert, reorder, normalize
+// ---------------------------------------------------------------------------
+
 export function findLineSplitBoundary(content: string, cursorPos: number): number {
   const safeCursor = Math.max(0, Math.min(cursorPos, content.length));
   if (safeCursor === 0) return 0;
   if (safeCursor === content.length) return content.length;
-
-  // If already right on a newline boundary
   if (content[safeCursor - 1] === '\n') return safeCursor;
   if (content[safeCursor] === '\n') return safeCursor + 1;
-
-  // Snap to the end of the line where the cursor currently sits
   const nextNl = content.indexOf('\n', safeCursor);
-  if (nextNl !== -1) return nextNl + 1;
-  return content.length;
+  return nextNl !== -1 ? nextNl + 1 : content.length;
 }
 
-/**
- * Splits a text block at the nearest line boundary around `cursorPos`
- * and inserts a new table block right between the before/after text segments.
- */
 export function insertTableAtCursor(
   blocks: ContentBlock[],
   blockIndex: number,
@@ -169,13 +358,13 @@ export function insertTableAtCursor(
 ): { blocks: ContentBlock[]; tableId: string } {
   const table =
     newTable ??
-    (makeTableBlock(
+    makeTableBlock(
       ['STT', 'Nội dung', 'Thời gian / Ghi chú'],
       [
         ['1', '', ''],
         ['2', '', ''],
       ]
-    ) as Extract<ContentBlock, { type: 'table' }>);
+    );
 
   const target = blocks[blockIndex];
   if (!target || target.type !== 'text') {
@@ -198,10 +387,6 @@ export function insertTableAtCursor(
   return { blocks: next, tableId: table.id };
 }
 
-/**
- * Splits a text block into two distinct text blocks at the nearest line boundary
- * around `cursorPos` (without merging them back together immediately).
- */
 export function splitTextBlockAtCursor(
   blocks: ContentBlock[],
   blockIndex: number,
@@ -220,21 +405,14 @@ export function splitTextBlockAtCursor(
   return next;
 }
 
-/**
- * Removes a block by index and normalizes adjacent text blocks back into one block.
- */
 export function removeBlockAndNormalize(
   blocks: ContentBlock[],
   blockIndex: number
 ): ContentBlock[] {
   if (blocks.length <= 1) return blocks;
-  const filtered = blocks.filter((_, i) => i !== blockIndex);
-  return mergeAdjacentTextBlocks(filtered);
+  return mergeAdjacentTextBlocks(blocks.filter((_, i) => i !== blockIndex));
 }
 
-/**
- * Moves a block from `fromIndex` to `toIndex` and normalizes adjacent text blocks.
- */
 export function reorderBlocksAndNormalize(
   blocks: ContentBlock[],
   fromIndex: number,
@@ -255,33 +433,39 @@ export function reorderBlocksAndNormalize(
   return mergeAdjacentTextBlocks(copy);
 }
 
-/**
- * Merges adjacent `text` blocks into a single multi-line block so the editor
- * stays compact and never splits consecutive lines into tiny separate boxes.
- */
 export function mergeAdjacentTextBlocks(blocks: ContentBlock[]): ContentBlock[] {
   const out: ContentBlock[] = [];
   for (const block of blocks) {
     if (block.type === 'text') {
       const prev = out[out.length - 1];
       if (prev && prev.type === 'text') {
+        const prevLineCount = prev.content.trim().length > 0 ? prev.content.split('\n').length : 0;
         prev.content = [prev.content, block.content]
           .filter((s) => s.trim().length > 0)
           .join('\n');
+        if (block.lineStyles) {
+          const mergedStyles: Record<number, LineStyleOverride> = {
+            ...(prev.lineStyles || {}),
+          };
+          for (const [k, v] of Object.entries(block.lineStyles)) {
+            mergedStyles[prevLineCount + Number(k)] = v;
+          }
+          prev.lineStyles = mergedStyles;
+        }
         continue;
       }
-      out.push({ ...block });
+      out.push({
+        ...block,
+        lineStyles: block.lineStyles ? { ...block.lineStyles } : undefined,
+      });
     } else {
       out.push({
         ...block,
-        headers: [...block.headers],
-        rows: block.rows.map((r) => [...r]),
-        alignments: block.alignments
-          ? [...block.alignments]
-          : block.headers.map(inferColumnAlignment),
+        rows: cloneTableRows(block.rows),
         columnWidths: block.columnWidths ? [...block.columnWidths] : undefined,
         rowHeights: block.rowHeights ? [...block.rowHeights] : undefined,
         bordered: block.bordered ?? true,
+        hasHeaderRow: block.hasHeaderRow ?? false,
       });
     }
   }
@@ -294,18 +478,12 @@ export interface TextLineRef {
   text: string;
 }
 
-/**
- * Flattens all non-empty text lines across `text` blocks (preserving order).
- */
 export function getTextLineRefs(blocks: ContentBlock[]): TextLineRef[] {
   const refs: TextLineRef[] = [];
   blocks.forEach((block, blockIndex) => {
     if (block.type !== 'text') return;
-    const lines = block.content.split('\n');
-    lines.forEach((raw, lineIndex) => {
-      if (raw.trim().length > 0) {
-        refs.push({ blockIndex, lineIndex, text: raw });
-      }
+    block.content.split('\n').forEach((raw, lineIndex) => {
+      if (raw.trim().length > 0) refs.push({ blockIndex, lineIndex, text: raw });
     });
   });
   return refs;
@@ -340,23 +518,34 @@ export function getTableBlocks(
   );
 }
 
-/**
- * Detects major administrative section headings to auto-bold in Preview & OOXML `.docx`:
- * e.g. "I. MỤC ĐÍCH, YÊU CẦU", "II. NỘI DUNG", "PHẦN I", "MỤC 1."
- */
 export function isMajorHeadingLine(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed) return false;
   return /^(?:(?:[IVXLC]+)\.\s+|PHẦN\s+\S|MỤC\s+\S)/i.test(trimmed);
 }
 
-/**
- * Normalizes informal Vietnamese time expressions into standard Decree 30 format:
- *   7h30  -> 07 giờ 30 phút
- *   8h00  -> 08 giờ 00 phút
- *   23h00 -> 23 giờ 00 phút
- *   8h    -> 08 giờ 00 phút
- */
+export function resolveLineFormat(
+  line: string,
+  isQD: boolean,
+  override?: LineStyleOverride
+): { bold: boolean; italic: boolean; isSectionHeading: boolean } {
+  const trimmed = line.trim();
+  const isSectionHeading = isMajorHeadingLine(trimmed);
+  if (override && override !== 'auto') {
+    return {
+      bold: override === 'bold' || override === 'bold-italic',
+      italic: override === 'italic' || override === 'bold-italic',
+      isSectionHeading,
+    };
+  }
+  const isBasis = isQD && /^(Căn cứ|Theo đề nghị)\s+/i.test(trimmed);
+  return {
+    bold: isSectionHeading,
+    italic: isBasis,
+    isSectionHeading,
+  };
+}
+
 export const INFORMAL_TIME_REGEX = /(?<![a-zA-Z0-9._%+\-/])(\d{1,2})h(\d{2})?(?![a-zA-Z0-9_%+\-/])(?!\.\w)/gi;
 
 export function findInformalTimes(text: string): { match: string; standard: string }[] {
@@ -366,9 +555,7 @@ export function findInformalTimes(text: string): { match: string; standard: stri
   while ((m = re.exec(text)) !== null) {
     const hour = parseInt(m[1], 10);
     const min = m[2] !== undefined ? parseInt(m[2], 10) : 0;
-    if (isNaN(hour) || hour < 0 || hour > 23 || isNaN(min) || min < 0 || min > 59) {
-      continue;
-    }
+    if (isNaN(hour) || hour < 0 || hour > 23 || isNaN(min) || min < 0 || min > 59) continue;
     const hh = hour < 10 ? `0${hour}` : `${hour}`;
     const mm = min < 10 ? `0${min}` : `${min}`;
     hits.push({ match: m[0], standard: `${hh} giờ ${mm} phút` });
@@ -380,9 +567,7 @@ export function standardizeTimeFormat(text: string): string {
   return text.replace(INFORMAL_TIME_REGEX, (full, hStr: string, mStr?: string) => {
     const hour = parseInt(hStr, 10);
     const min = mStr !== undefined ? parseInt(mStr, 10) : 0;
-    if (isNaN(hour) || hour < 0 || hour > 23 || isNaN(min) || min < 0 || min > 59) {
-      return full;
-    }
+    if (isNaN(hour) || hour < 0 || hour > 23 || isNaN(min) || min < 0 || min > 59) return full;
     const hh = hour < 10 ? `0${hour}` : `${hour}`;
     const mm = min < 10 ? `0${min}` : `${min}`;
     return `${hh} giờ ${mm} phút`;
@@ -390,12 +575,52 @@ export function standardizeTimeFormat(text: string): string {
 }
 
 /**
- * Safely migrates legacy saved drafts (which used `paragraphs: string[]`) to `blocks: ContentBlock[]`.
+ * Safely migrates legacy saved drafts (paragraphs: string[] or table headers/rows: string[][])
+ * to the unified ContentBlock schema with TableCellData[][].
  */
-export function migrateLegacyDocument(raw: Partial<ND30Document> & { paragraphs?: string[] }): ND30Document {
+export function migrateLegacyDocument(
+  raw: Partial<ND30Document> & {
+    paragraphs?: string[];
+    blocks?: unknown[];
+    logo?: unknown;
+  }
+): ND30Document {
   let blocks: ContentBlock[];
   if (Array.isArray(raw.blocks) && raw.blocks.length > 0) {
-    blocks = mergeAdjacentTextBlocks(raw.blocks);
+    const converted: ContentBlock[] = raw.blocks.map((b) => {
+      const obj = b as Record<string, unknown>;
+      if (obj.type === 'table') {
+        // Legacy table shape: { headers: string[], rows: string[][], alignments?: TableAlignment[] }
+        if (Array.isArray(obj.headers)) {
+          const headers = obj.headers as string[];
+          const dataRows = Array.isArray(obj.rows) ? (obj.rows as string[][]) : [];
+          const aligns = Array.isArray(obj.alignments)
+            ? (obj.alignments as TableAlignment[])
+            : undefined;
+          return makeTableBlock(headers, dataRows, obj.caption as string | undefined, aligns, {
+            columnWidths: obj.columnWidths as number[] | undefined,
+            rowHeights: obj.rowHeights as number[] | undefined,
+            bordered: obj.bordered as boolean | undefined,
+          });
+        }
+        // Unified TableCellData[][] shape
+        const rows = Array.isArray(obj.rows) ? (obj.rows as TableCellData[][]) : [[{ text: '' }]];
+        return makeTableBlockFromCells(rows, {
+          caption: obj.caption as string | undefined,
+          hasHeaderRow: obj.hasHeaderRow as boolean | undefined,
+          columnWidths: obj.columnWidths as number[] | undefined,
+          rowHeights: obj.rowHeights as number[] | undefined,
+          bordered: obj.bordered as boolean | undefined,
+        });
+      }
+      return {
+        id: (obj.id as string) || makeBlockId('txt'),
+        type: 'text',
+        content: typeof obj.content === 'string' ? obj.content : '',
+        lineStyles: obj.lineStyles as Record<number, LineStyleOverride> | undefined,
+      };
+    });
+    blocks = mergeAdjacentTextBlocks(converted);
   } else if (Array.isArray(raw.paragraphs) && raw.paragraphs.length > 0) {
     blocks = [makeTextBlock(raw.paragraphs.join('\n'))];
   } else {
@@ -417,6 +642,9 @@ export function migrateLegacyDocument(raw: Partial<ND30Document> & { paragraphs?
     docTitle: raw.docTitle ?? '',
     issuerAuthority: raw.issuerAuthority,
     subject: raw.subject ?? '',
+    subjectBold: raw.subjectBold,
+    subjectSubtitle: raw.subjectSubtitle,
+    showSubjectLine: raw.showSubjectLine,
     recipients: Array.isArray(raw.recipients) ? raw.recipients : [],
     blocks,
     ccList: Array.isArray(raw.ccList) ? raw.ccList : [],

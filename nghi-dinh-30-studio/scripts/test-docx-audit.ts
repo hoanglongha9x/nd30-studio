@@ -101,7 +101,10 @@ const lines = getParagraphLines(badImported.doc.blocks);
 const tables = getTableBlocks(badImported.doc.blocks);
 
 assert.equal(tables.length, 1);
-assert.deepEqual(tables[0].headers, ['STT', 'Nội dung', 'Ghi chú']);
+assert.deepEqual(
+  tables[0].rows[0].map((c) => c.text),
+  ['STT', 'Nội dung', 'Ghi chú']
+);
 assert.ok(lines.includes('Đoạn tách run'));
 assert.ok(lines.includes('Dòng hai sau br'));
 assert.ok(lines.includes('- Mục danh sách tự động'));

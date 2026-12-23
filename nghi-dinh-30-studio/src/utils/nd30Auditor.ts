@@ -6,10 +6,11 @@ import type {
   StyleSuggestion,
 } from '../types/nd30.ts';
 import {
+  cloneTableRows,
   findInformalTimes,
   getParagraphLines,
   getTableBlocks,
-  inferColumnAlignment,
+  getTableColCount,
   standardizeTimeFormat,
   updateTextLineAtGlobalIndex,
 } from './blocks.ts';
@@ -498,23 +499,33 @@ export function auditDocument(doc: ND30Document): AuditResult {
     }
   }
 
-  // 7. Kiểm tra định dạng Bảng biểu (chỉ chạy khi văn bản có block type='table')
+  // 7. Kiểm tra định dạng Bảng biểu (dùng unified TableCellData[][], bỏ qua ô mergedInto)
   if (tableBlocks.length > 0) {
     const emptyHeaderTables: number[] = [];
     const emptyCellTables: number[] = [];
     let totalEmptyCells = 0;
 
     tableBlocks.forEach((tbl, tIdx) => {
-      if (tbl.headers.length === 0 || tbl.headers.some((h) => !h.trim())) {
-        emptyHeaderTables.push(tIdx + 1);
+      const colCount = getTableColCount(tbl.rows);
+      if (tbl.rows.length === 0 || colCount === 0) {
+        emptyCellTables.push(tIdx + 1);
+        return;
       }
-      let tblEmpty = 0;
-      if (tbl.rows.length === 0) {
+      if (tbl.hasHeaderRow) {
+        const headerRow = tbl.rows[0];
+        if (headerRow.some((c) => !c.mergedInto && !c.text.trim())) {
+          emptyHeaderTables.push(tIdx + 1);
+        }
+      }
+      const dataStart = tbl.hasHeaderRow ? 1 : 0;
+      const dataRows = tbl.rows.slice(dataStart);
+      if (dataRows.length === 0) {
         emptyCellTables.push(tIdx + 1);
       } else {
-        for (const r of tbl.rows) {
-          for (let c = 0; c < tbl.headers.length; c++) {
-            if (!(r[c] ?? '').trim()) tblEmpty++;
+        let tblEmpty = 0;
+        for (const r of dataRows) {
+          for (const c of r) {
+            if (!c.mergedInto && !c.text.trim()) tblEmpty++;
           }
         }
         if (tblEmpty > 0) {
@@ -531,10 +542,10 @@ export function auditDocument(doc: ND30Document): AuditResult {
       categoryLabel: 'Bảng biểu',
       title: `Cấu trúc & ô dữ liệu bảng biểu (${tableBlocks.length} bảng)`,
       detail: tablesOk
-        ? `Đạt chuẩn: ${tableBlocks.length} bảng có đầy đủ dòng tiêu đề và ô dữ liệu hợp lệ.`
+        ? `Đạt chuẩn: ${tableBlocks.length} bảng có đầy đủ nội dung hợp lệ.`
         : [
             emptyHeaderTables.length > 0
-              ? `Bảng ${emptyHeaderTables.join(', ')} thiếu tiêu đề cột.`
+              ? `Bảng ${emptyHeaderTables.join(', ')} thiếu chữ ở hàng tiêu đề.`
               : '',
             emptyCellTables.length > 0
               ? `Bảng ${emptyCellTables.join(', ')} còn ${totalEmptyCells} ô dữ liệu trống bất thường hoặc chưa có hàng dữ liệu.`
@@ -545,18 +556,19 @@ export function auditDocument(doc: ND30Document): AuditResult {
       severity: emptyHeaderTables.length > 0 ? 'error' : tablesOk ? 'pass' : 'warning',
       pointsAwarded: tablesOk ? 8 : emptyHeaderTables.length === 0 ? 4 : 0,
       pointsMax: 8,
-      fixLabel: 'Chuẩn hóa tiêu đề & căn lề bảng',
+      fixLabel: 'Xóa hàng trống bất thường',
       applyFix: (d) => ({
         ...d,
         blocks: d.blocks.map((b): ContentBlock => {
           if (b.type !== 'table') return b;
-          const headers = b.headers.map((h, i) => h.trim() || `Cột ${i + 1}`);
-          const rows = b.rows.filter((r) => r.some((cell) => cell.trim().length > 0));
+          const kept = b.rows.filter(
+            (r, ri) =>
+              (b.hasHeaderRow && ri === 0) ||
+              r.some((c) => c.mergedInto || c.text.trim().length > 0)
+          );
           return {
             ...b,
-            headers,
-            rows: rows.length > 0 ? rows : [headers.map(() => '—')],
-            alignments: headers.map(inferColumnAlignment),
+            rows: kept.length > 0 ? cloneTableRows(kept) : cloneTableRows(b.rows.slice(0, 1)),
           };
         }),
       }),
@@ -976,9 +988,7 @@ export function applyAllFixes(doc: ND30Document): ND30Document {
   let current: ND30Document = {
     ...doc,
     blocks: doc.blocks.map((b) =>
-      b.type === 'text'
-        ? { ...b }
-        : { ...b, headers: [...b.headers], rows: b.rows.map((r) => [...r]) }
+      b.type === 'text' ? { ...b } : { ...b, rows: cloneTableRows(b.rows) }
     ),
   };
 
@@ -1179,8 +1189,14 @@ export function buildPlainText(doc: ND30Document): string {
       out.push(b.content);
     } else {
       if (b.caption) out.push(b.caption);
-      out.push(b.headers.join('\t'));
-      b.rows.forEach((r) => out.push(r.join('\t')));
+      b.rows.forEach((r) =>
+        out.push(
+          r
+            .filter((c) => !c.mergedInto)
+            .map((c) => c.text.replace(/\n/g, ' '))
+            .join('\t')
+        )
+      );
     }
   }
   out.push('\nNơi nhận:');

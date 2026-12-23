@@ -8,20 +8,40 @@ export type DocType =
 
 export type TableAlignment = 'left' | 'center' | 'right';
 
+export type LineStyleOverride = 'auto' | 'normal' | 'bold' | 'italic' | 'bold-italic';
+
+export interface TableCellData {
+  text: string;
+  colSpan?: number;
+  rowSpan?: number;
+  /** True when this slot is covered by a preceding cell's colSpan or rowSpan */
+  mergedInto?: boolean;
+  bold?: boolean;
+  italic?: boolean;
+  align?: TableAlignment;
+}
+
 export type ContentBlock =
-  | { id: string; type: 'text'; content: string }
+  | {
+      id: string;
+      type: 'text';
+      content: string;
+      /** Per-line style override keyed by 0-based line index inside `content` */
+      lineStyles?: Record<number, LineStyleOverride>;
+    }
   | {
       id: string;
       type: 'table';
       caption?: string;
-      headers: string[];
-      rows: string[][];
-      alignments?: TableAlignment[];
+      /** Unified matrix of cells (row 0 may optionally be a header row if hasHeaderRow === true) */
+      rows: TableCellData[][];
+      /** When true, row 0 repeats on page breaks (<w:tblHeader/>) and renders in <thead> */
+      hasHeaderRow?: boolean;
       /** Column widths as percentages summing to 100 (each >= 8) */
       columnWidths?: number[];
-      /** Minimum row heights in mm (index 0 = header row, 1..n = data rows; 0/undefined = auto) */
+      /** Minimum row heights in mm (index 0..rows.length-1; 0/undefined = auto) */
       rowHeights?: number[];
-      /** Whether table borders are rendered (default true; false ideal for signature blocks) */
+      /** Whether table borders are rendered (default true; false ideal for signature tables) */
       bordered?: boolean;
     };
 
@@ -73,12 +93,18 @@ export interface ND30Document {
   day: string;
   month: string;
   year: string;
-  /** Title line for Thông báo / Tờ trình / Kế hoạch / Quyết định / Giấy mời */
+  /** Title line for Thông báo / Tờ trình / Kế hoạch / Quyết định / Giấy mời / Thể lệ */
   docTitle: string;
-  /** Optional issuing authority line for Quyết định (e.g., "HIỆU TRƯỞNG TRƯỜNG THPT MẪU MINH HỌA") */
+  /** Optional issuing authority line for Quyết định */
   issuerAuthority?: string;
-  /** Summary / Trích yếu (e.g., "V/v tổ chức tập huấn nghiệp vụ công tác văn thư năm 2026") */
+  /** Summary / Trích yếu (supports multiline via \n) */
   subject: string;
+  /** Whether subject is bold (default true; preserved accurately from imported .docx) */
+  subjectBold?: boolean;
+  /** Optional italic subtitle under trích yếu (e.g., "(Dành cho Hạng mục Mở rộng)") */
+  subjectSubtitle?: string;
+  /** Whether to draw a short horizontal rule under trích yếu (default false on imported docs without a rule) */
+  showSubjectLine?: boolean;
   /** Recipients (for Công văn Kính gửi) */
   recipients: string[];
   /** Structured body blocks: consecutive text blocks & administrative tables */
@@ -126,13 +152,10 @@ export interface AuditItem {
 }
 
 export interface AuditResult {
-  /** Normalized total score on 0–100 scale */
   score: number;
   maxScore: number;
-  /** Text/format score (always 0–100) */
   formatScore: number;
   formatMax: number;
-  /** Physical OOXML score when uploaded from .docx (undefined otherwise) */
   physicalScore?: number;
   physicalMax?: number;
   grade: 'Xuất sắc' | 'Đạt chuẩn' | 'Cần chỉnh sửa' | 'Chưa đạt';
@@ -150,7 +173,6 @@ export interface AuditResult {
 
 export interface StyleSuggestion {
   id: string;
-  /** Global index inside getParagraphLines(doc.blocks) */
   paragraphIndex: number;
   original: string;
   suggested: string;

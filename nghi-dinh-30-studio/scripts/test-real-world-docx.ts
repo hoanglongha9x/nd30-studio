@@ -108,8 +108,11 @@ const lines = getParagraphLines(badResult.doc.blocks);
 assert.equal(badResult.doc.docNumber, '05/THPTMH-VP');
 assert.equal(badResult.doc.signerName, 'Nguyễn Văn An');
 assert.equal(tables.length, 1);
-assert.deepEqual(tables[0].headers, ['STT', 'Nội dung', 'Thời gian']);
-assert.equal(tables[0].rows[0][1], 'Thể thức Nghị định 30');
+assert.deepEqual(
+  tables[0].rows[0].map((c) => c.text),
+  ['STT', 'Nội dung', 'Thời gian']
+);
+assert.equal(tables[0].rows[1][1].text, 'Thể thức Nghị định 30');
 assert.ok(lines.includes('Nhà trường triển khai tập huấn văn thư năm 2026.'));
 assert.ok(lines.includes('Lịch chi tiết theo bảng dưới đây:'));
 assert.ok(lines.includes('- Mỗi tổ cử 01 giáo viên tham dự'));

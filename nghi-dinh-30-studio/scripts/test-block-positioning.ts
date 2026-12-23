@@ -141,7 +141,7 @@ assert.equal(
   'Đoạn 1 mở đầu:'
 );
 assert.equal(
-  imported.doc.blocks[1].type === 'table' ? imported.doc.blocks[1].rows[0][1] : '',
+  imported.doc.blocks[1].type === 'table' ? imported.doc.blocks[1].rows[1][1].text : '',
   'Nội dung bảng 1'
 );
 assert.equal(
@@ -149,7 +149,7 @@ assert.equal(
   'Đoạn 2 dẫn vào bảng chi phí:'
 );
 assert.equal(
-  imported.doc.blocks[3].type === 'table' ? imported.doc.blocks[3].rows[0][1] : '',
+  imported.doc.blocks[3].type === 'table' ? imported.doc.blocks[3].rows[1][1].text : '',
   '2.000.000'
 );
 assert.equal(

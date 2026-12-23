@@ -10,7 +10,7 @@ import {
   Trash2,
   Type,
 } from 'lucide-react';
-import type { ContentBlock } from '../types/nd30.ts';
+import type { ContentBlock, LineStyleOverride } from '../types/nd30.ts';
 import {
   insertTableAtCursor,
   makeTableBlock,
@@ -91,6 +91,7 @@ export function BlockEditor({
   onJumpToPreview,
 }: BlockEditorProps) {
   const cursorPositionsRef = useRef<Record<string, number>>({});
+  const [activeLineMap, setActiveLineMap] = useState<Record<string, number>>({});
   const tableRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [focusTableId, setFocusTableId] = useState<string | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
@@ -299,12 +300,71 @@ export function BlockEditor({
                   onChange={(val) => updateBlock(bIdx, { ...block, content: val })}
                   onCursorChange={(pos) => {
                     cursorPositionsRef.current[block.id] = pos;
+                    const lineIdx = block.content.slice(0, pos).split('\n').length - 1;
+                    setActiveLineMap((prev) =>
+                      prev[block.id] === lineIdx ? prev : { ...prev, [block.id]: lineIdx }
+                    );
                   }}
                   onInsertTableShortcut={(pos) =>
                     handleInsertTableHere(bIdx, block.id, pos)
                   }
                   placeholder="Nhập nội dung văn bản... Đặt con trỏ vào dòng cần chèn rồi bấm '+ Chèn bảng tại vị trí con trỏ'."
                 />
+
+                {/* Quick per-line format override bar (Thường / Đậm / Nghiêng) */}
+                {(() => {
+                  const lineIdx = activeLineMap[block.id] ?? 0;
+                  const currentStyle: LineStyleOverride =
+                    block.lineStyles?.[lineIdx] ?? 'auto';
+                  const setLineStyle = (style: LineStyleOverride) => {
+                    const nextStyles: Record<number, LineStyleOverride> = {
+                      ...(block.lineStyles || {}),
+                    };
+                    if (style === 'auto') delete nextStyles[lineIdx];
+                    else nextStyles[lineIdx] = style;
+                    updateBlock(bIdx, {
+                      ...block,
+                      lineStyles: Object.keys(nextStyles).length > 0 ? nextStyles : undefined,
+                    });
+                  };
+                  const styleBtns: { id: LineStyleOverride; label: string }[] = [
+                    { id: 'auto', label: 'Tự động' },
+                    { id: 'normal', label: 'Thường' },
+                    { id: 'bold', label: 'Đậm' },
+                    { id: 'italic', label: 'Nghiêng' },
+                  ];
+                  return (
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5 text-[10px]">
+                      <span className="font-mono mr-0.5" style={{ color: 'var(--text-faint)' }}>
+                        Dòng {lineIdx + 1}:
+                      </span>
+                      {styleBtns.map((btn) => (
+                        <button
+                          key={btn.id}
+                          type="button"
+                          onClick={() => setLineStyle(btn.id)}
+                          className={`rounded px-1.5 py-0.5 cursor-pointer border ${
+                            btn.id === 'bold'
+                              ? 'font-bold'
+                              : btn.id === 'italic'
+                                ? 'italic font-serif'
+                                : 'font-medium'
+                          }`}
+                          style={{
+                            backgroundColor:
+                              currentStyle === btn.id ? 'var(--accent)' : 'var(--surface)',
+                            color:
+                              currentStyle === btn.id ? '#ffffff' : 'var(--text-muted)',
+                            borderColor:
+                              currentStyle === btn.id ? 'var(--accent)' : 'var(--border)',
+                          }}
+                        >
+                          {btn.label}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                   <button

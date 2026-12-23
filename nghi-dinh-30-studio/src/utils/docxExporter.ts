@@ -14,16 +14,17 @@ import {
   TableRow,
   TextRun,
   VerticalAlign,
+  VerticalMergeType,
   WidthType,
   convertMillimetersToTwip,
 } from 'docx';
 import type { ContentBlock, ND30Document, TableAlignment } from '../types/nd30.ts';
 import { formatND30Date } from './nd30Auditor.ts';
 import {
-  inferColumnAlignment,
-  isMajorHeadingLine,
+  getTableColCount,
   mmToTwips,
   normalizeColumnWidths,
+  resolveLineFormat,
 } from './blocks.ts';
 
 const FONT_FAMILY = 'Times New Roman';
@@ -43,7 +44,7 @@ const PARA_SPACING_AFTER_TWIP = 120; // 6pt = 120 twips
 const NONE_BORDER = {
   style: BorderStyle.NONE,
   size: 0,
-  color: 'FFFFFF',
+  color: 'auto',
 };
 
 const NO_BORDERS = {
@@ -64,7 +65,7 @@ const NO_CELL_BORDERS = {
 
 const THIN_BLACK_BORDER = {
   style: BorderStyle.SINGLE,
-  size: 4, // 0.5pt crisp black border
+  size: 4,
   color: '000000',
 };
 
@@ -109,7 +110,7 @@ function makeRun(
   return new TextRun({
     text,
     font: FONT_FAMILY,
-    size: (options.sizePt ?? 13) * 2, // OOXML half-points
+    size: (options.sizePt ?? 13) * 2,
     bold: options.bold ?? false,
     italics: options.italics ?? false,
     color: '000000',
@@ -146,33 +147,9 @@ function toDocxAlignment(align: TableAlignment) {
   return AlignmentType.LEFT;
 }
 
-/**
- * Computes proportional column widths summing exactly to `CONTENT_WIDTH_TWIP`
- * (STT columns narrower, main content columns wider).
- */
-function computeTableColumnWidths(
-  headers: string[],
-  percentWidths?: number[]
-): number[] {
-  const colCount = Math.max(1, headers.length);
-  if (percentWidths && percentWidths.length > 0) {
-    const pcts = normalizeColumnWidths(percentWidths, colCount);
-    const widths = pcts.map((pct) => Math.floor((pct / 100) * CONTENT_WIDTH_TWIP));
-    const diff = CONTENT_WIDTH_TWIP - widths.reduce((a, b) => a + b, 0);
-    if (widths.length > 0) widths[widths.length - 1] += diff;
-    return widths;
-  }
-
-  const weights = headers.map((raw) => {
-    const h = raw.trim().toLowerCase();
-    if (/^(stt|tt|số tt)$/.test(h)) return 0.7;
-    if (/^(đvt|đơn vị tính|sl|số lượng)$/.test(h)) return 1.1;
-    if (/thời gian|ngày|mã/.test(h)) return 1.6;
-    if (/số tiền|thành tiền|kinh phí|đơn giá|dự toán|chi phí/.test(h)) return 1.8;
-    return 2.8;
-  });
-  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
-  const widths = weights.map((w) => Math.floor((w / totalWeight) * CONTENT_WIDTH_TWIP));
+function computeTableColumnWidths(colCount: number, percentWidths?: number[]): number[] {
+  const pcts = normalizeColumnWidths(percentWidths, colCount);
+  const widths = pcts.map((pct) => Math.floor((pct / 100) * CONTENT_WIDTH_TWIP));
   const diff = CONTENT_WIDTH_TWIP - widths.reduce((a, b) => a + b, 0);
   if (widths.length > 0) widths[widths.length - 1] += diff;
   return widths;
@@ -183,6 +160,7 @@ function makeMultilineCellParagraphs(
   options: {
     sizePt: number;
     bold?: boolean;
+    italics?: boolean;
     alignment: (typeof AlignmentType)[keyof typeof AlignmentType];
   }
 ): Paragraph[] {
@@ -193,11 +171,22 @@ function makeMultilineCellParagraphs(
       new Paragraph({
         alignment: options.alignment,
         spacing: { before: 0, after: 0, line: 240 },
-        children: [makeRun(line, { sizePt: options.sizePt, bold: options.bold })],
+        children: [
+          makeRun(line, {
+            sizePt: options.sizePt,
+            bold: options.bold,
+            italics: options.italics,
+          }),
+        ],
       })
   );
 }
 
+/**
+ * Exports a unified `TableBlock` with exact `colSpan` (`columnSpan`),
+ * `rowSpan` (`VerticalMergeType.RESTART` / `CONTINUE`), exact per-cell bold/italic,
+ * and `tableHeader: true` ONLY when `block.hasHeaderRow === true`.
+ */
 function buildContentTableElements(
   block: Extract<ContentBlock, { type: 'table' }>
 ): (Paragraph | Table)[] {
@@ -206,64 +195,103 @@ function buildContentTableElements(
     elements.push(
       new Paragraph({
         alignment: AlignmentType.CENTER,
-        keepNext: true, // Keep table caption glued to the table below
+        keepNext: true,
         spacing: { before: 140, after: 80, line: 260 },
         children: [makeRun(block.caption.trim(), { sizePt: 12, bold: true, italics: true })],
       })
     );
   }
 
-  const colWidths = computeTableColumnWidths(block.headers, block.columnWidths);
-  const cellFontSize = block.headers.length > 5 ? 11 : 12;
+  const colCount = Math.max(1, getTableColCount(block.rows));
+  const colWidths = computeTableColumnWidths(colCount, block.columnWidths);
+  const cellFontSize = colCount > 5 ? 11 : 12;
   const isBordered = block.bordered !== false;
   const tableBorders = isBordered ? DATA_TABLE_BORDERS : NO_BORDERS;
   const cellBorders = isBordered ? DATA_CELL_BORDERS : NO_CELL_BORDERS;
 
-  const headerHeightMm = block.rowHeights?.[0] ?? 0;
-  const headerRow = new TableRow({
-    tableHeader: true,
-    cantSplit: true,
-    height:
-      headerHeightMm > 0
-        ? { value: mmToTwips(headerHeightMm), rule: HeightRule.ATLEAST }
-        : undefined,
-    children: block.headers.map(
-      (header, cIdx) =>
-        new TableCell({
-          width: { size: colWidths[cIdx], type: WidthType.DXA },
-          borders: cellBorders,
-          margins: DATA_CELL_MARGINS,
-          verticalAlign: VerticalAlign.CENTER,
-          children: makeMultilineCellParagraphs(header || '', {
-            sizePt: cellFontSize,
-            bold: true,
-            alignment: AlignmentType.CENTER,
-          }),
-        })
-    ),
+  // Map every covered coordinate (r, c) to its vertical merge origin's columnSpan
+  const vMergeContinueMap = new Map<string, number>();
+  block.rows.forEach((row, r) => {
+    row.forEach((cell, c) => {
+      if (cell.mergedInto) return;
+      const rSpan = cell.rowSpan ?? 1;
+      const cSpan = cell.colSpan ?? 1;
+      if (rSpan > 1) {
+        for (let rr = r + 1; rr < r + rSpan && rr < block.rows.length; rr++) {
+          vMergeContinueMap.set(`${rr}:${c}`, cSpan);
+        }
+      }
+    });
   });
 
-  const dataRows = block.rows.map((row, rIdx) => {
-    const rowHeightMm = block.rowHeights?.[rIdx + 1] ?? 0;
+  const docxRows = block.rows.map((row, rIdx) => {
+    const rowHeightMm = block.rowHeights?.[rIdx] ?? 0;
+    const isHeaderRow = rIdx === 0 && block.hasHeaderRow === true;
+    const rowCells: TableCell[] = [];
+
+    let c = 0;
+    while (c < colCount) {
+      const contSpan = vMergeContinueMap.get(`${rIdx}:${c}`);
+      if (contSpan !== undefined) {
+        const spanWidth = colWidths.slice(c, c + contSpan).reduce((a, b) => a + b, 0);
+        rowCells.push(
+          new TableCell({
+            width: { size: spanWidth, type: WidthType.DXA },
+            columnSpan: contSpan > 1 ? contSpan : undefined,
+            verticalMerge: VerticalMergeType.CONTINUE,
+            borders: cellBorders,
+            margins: DATA_CELL_MARGINS,
+            verticalAlign: VerticalAlign.TOP,
+            children: [
+              new Paragraph({
+                spacing: { before: 0, after: 0, line: 240 },
+                children: [makeRun('', { sizePt: cellFontSize })],
+              }),
+            ],
+          })
+        );
+        c += contSpan;
+        continue;
+      }
+
+      const cell = row[c];
+      if (!cell || cell.mergedInto) {
+        c++;
+        continue;
+      }
+
+      const cSpan = Math.max(1, Math.min(cell.colSpan ?? 1, colCount - c));
+      const rSpan = cell.rowSpan ?? 1;
+      const spanWidth = colWidths.slice(c, c + cSpan).reduce((a, b) => a + b, 0);
+      const align = cell.align ?? (isHeaderRow ? 'center' : 'left');
+
+      rowCells.push(
+        new TableCell({
+          width: { size: spanWidth, type: WidthType.DXA },
+          columnSpan: cSpan > 1 ? cSpan : undefined,
+          verticalMerge: rSpan > 1 ? VerticalMergeType.RESTART : undefined,
+          borders: cellBorders,
+          margins: DATA_CELL_MARGINS,
+          verticalAlign: isHeaderRow ? VerticalAlign.CENTER : VerticalAlign.TOP,
+          children: makeMultilineCellParagraphs(cell.text ?? '', {
+            sizePt: cellFontSize,
+            bold: cell.bold === true,
+            italics: cell.italic === true,
+            alignment: toDocxAlignment(align),
+          }),
+        })
+      );
+      c += cSpan;
+    }
+
     return new TableRow({
+      tableHeader: isHeaderRow ? true : undefined,
       cantSplit: true,
       height:
         rowHeightMm > 0
           ? { value: mmToTwips(rowHeightMm), rule: HeightRule.ATLEAST }
           : undefined,
-      children: block.headers.map((header, cIdx) => {
-        const align = block.alignments?.[cIdx] ?? inferColumnAlignment(header);
-        return new TableCell({
-          width: { size: colWidths[cIdx], type: WidthType.DXA },
-          borders: cellBorders,
-          margins: DATA_CELL_MARGINS,
-          verticalAlign: VerticalAlign.TOP,
-          children: makeMultilineCellParagraphs(row[cIdx] ?? '', {
-            sizePt: cellFontSize,
-            alignment: toDocxAlignment(align),
-          }),
-        });
-      }),
+      children: rowCells,
     });
   });
 
@@ -273,7 +301,7 @@ function buildContentTableElements(
       columnWidths: colWidths,
       layout: TableLayoutType.FIXED,
       borders: tableBorders,
-      rows: [headerRow, ...dataRows],
+      rows: docxRows,
     }),
     new Paragraph({
       spacing: { before: 0, after: 100, line: 100 },
@@ -284,88 +312,91 @@ function buildContentTableElements(
   return elements;
 }
 
-/**
- * Builds an OOXML Document compliant with Appendix I of Decree 30/2020/NĐ-CP.
- * Supports real structured administrative tables (`tableHeader: true`, `cantSplit: true`),
- * bold major section headings (`I.`, `II.`, `PHẦN`, `MỤC`), and Quyết định rules.
- */
 export function buildDocxDocument(doc: ND30Document): Document {
   const isCongVan = doc.docType === 'cong-van';
+  const hasCenteredTitle = !isCongVan || doc.docTitle.trim().length > 0;
   const isQD = doc.docType === 'quyet-dinh';
+  const hasDocNumber = doc.docNumber.trim().length > 0;
+  const hasDate = Boolean(doc.location.trim() || doc.day.trim() || doc.month.trim() || doc.year.trim());
+  const subjectIsBold = doc.subjectBold !== false;
+  const showSubjectRule = Boolean(doc.showSubjectLine);
+
   const leftColWidth = Math.round(CONTENT_WIDTH_TWIP * 0.43);
   const rightColWidth = CONTENT_WIDTH_TWIP - leftColWidth;
-
   const footerLeftWidth = Math.round(CONTENT_WIDTH_TWIP * 0.48);
   const footerRightWidth = CONTENT_WIDTH_TWIP - footerLeftWidth;
 
-  const headerTable = new Table({
-    width: { size: CONTENT_WIDTH_TWIP, type: WidthType.DXA },
-    columnWidths: [leftColWidth, rightColWidth],
-    layout: TableLayoutType.FIXED,
-    borders: NO_BORDERS,
-    rows: [
-      new TableRow({
-        children: [
-          new TableCell({
-            width: { size: leftColWidth, type: WidthType.DXA },
-            borders: NO_CELL_BORDERS,
-            margins: ZERO_CELL_MARGINS,
-            verticalAlign: VerticalAlign.TOP,
-            children: [
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { before: 0, after: 20, line: 240 },
-                children: [
-                  makeRun((doc.parentAgency || '').toUpperCase(), { sizePt: 12 }),
-                ],
-              }),
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { before: 0, after: 0, line: 240 },
-                children: [
-                  makeRun((doc.issuingAgency || '').toUpperCase(), {
-                    sizePt: 12,
-                    bold: true,
+  const headerRows: TableRow[] = [
+    new TableRow({
+      children: [
+        new TableCell({
+          width: { size: leftColWidth, type: WidthType.DXA },
+          borders: NO_CELL_BORDERS,
+          margins: ZERO_CELL_MARGINS,
+          verticalAlign: VerticalAlign.TOP,
+          children: [
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: { before: 0, after: 20, line: 240 },
+              children: [
+                makeRun((doc.parentAgency || '').toUpperCase(), { sizePt: 12 }),
+              ],
+            }),
+            ...(doc.issuingAgency.trim()
+              ? [
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    spacing: { before: 0, after: 0, line: 240 },
+                    children: [
+                      makeRun(doc.issuingAgency.toUpperCase(), {
+                        sizePt: 12,
+                        bold: true,
+                      }),
+                    ],
                   }),
-                ],
-              }),
-              makeCenteredRule(Math.round(leftColWidth * 0.28), 80),
-            ],
-          }),
-          new TableCell({
-            width: { size: rightColWidth, type: WidthType.DXA },
-            borders: NO_CELL_BORDERS,
-            margins: ZERO_CELL_MARGINS,
-            verticalAlign: VerticalAlign.TOP,
-            children: [
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { before: 0, after: 20, line: 240 },
-                children: [
-                  makeRun(
-                    (
-                      doc.nationalMottoTop ||
-                      'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM'
-                    ).toUpperCase(),
-                    { sizePt: 12, bold: true }
-                  ),
-                ],
-              }),
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { before: 0, after: 0, line: 240 },
-                children: [
-                  makeRun(
-                    doc.nationalMottoBottom || 'Độc lập - Tự do - Hạnh phúc',
-                    { sizePt: 13, bold: true }
-                  ),
-                ],
-              }),
-              makeCenteredRule(Math.round(rightColWidth * 0.19), 80),
-            ],
-          }),
-        ],
-      }),
+                  makeCenteredRule(Math.round(leftColWidth * 0.28), 80),
+                ]
+              : []),
+          ],
+        }),
+        new TableCell({
+          width: { size: rightColWidth, type: WidthType.DXA },
+          borders: NO_CELL_BORDERS,
+          margins: ZERO_CELL_MARGINS,
+          verticalAlign: VerticalAlign.TOP,
+          children: [
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: { before: 0, after: 20, line: 240 },
+              children: [
+                makeRun(
+                  (
+                    doc.nationalMottoTop || 'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM'
+                  ).toUpperCase(),
+                  { sizePt: 12, bold: true }
+                ),
+              ],
+            }),
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: { before: 0, after: 0, line: 240 },
+              children: [
+                makeRun(
+                  doc.nationalMottoBottom || 'Độc lập - Tự do - Hạnh phúc',
+                  { sizePt: 13, bold: true }
+                ),
+              ],
+            }),
+            makeCenteredRule(Math.round(rightColWidth * 0.19), 80),
+          ],
+        }),
+      ],
+    }),
+  ];
+
+  // Add Số / Date row ONLY when there's actually a document number, Công văn subject, or date
+  if (hasDocNumber || (isCongVan && doc.subject.trim()) || hasDate) {
+    headerRows.push(
       new TableRow({
         children: [
           new TableCell({
@@ -374,19 +405,33 @@ export function buildDocxDocument(doc: ND30Document): Document {
             margins: { top: 80, bottom: 0, left: 0, right: 60 },
             verticalAlign: VerticalAlign.TOP,
             children: [
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { before: 40, after: isCongVan ? 60 : 0, line: 260 },
-                children: [makeRun(`Số: ${doc.docNumber || ''}`, { sizePt: 13 })],
-              }),
-              ...(isCongVan && doc.subject.trim()
+              ...(hasDocNumber
                 ? [
                     new Paragraph({
                       alignment: AlignmentType.CENTER,
-                      spacing: { before: 0, after: 60, line: 250 },
-                      children: [makeRun(doc.subject.trim(), { sizePt: 12 })],
+                      spacing: { before: 40, after: isCongVan ? 60 : 0, line: 260 },
+                      children: [makeRun(`Số: ${doc.docNumber.trim()}`, { sizePt: 13 })],
                     }),
                   ]
+                : []),
+              ...(!hasCenteredTitle && doc.subject.trim()
+                ? doc.subject
+                    .trim()
+                    .split('\n')
+                    .map(
+                      (line) =>
+                        new Paragraph({
+                          alignment: AlignmentType.CENTER,
+                          spacing: { before: 0, after: 40, line: 250 },
+                          children: [makeRun(line, { sizePt: 12, bold: subjectIsBold })],
+                        })
+                    )
+                : []),
+              ...(!hasCenteredTitle && !(doc.docNumber.trim() || doc.subject.trim())
+                ? [new Paragraph({ children: [] })]
+                : []),
+              ...(hasCenteredTitle && !hasDocNumber
+                ? [new Paragraph({ children: [] })]
                 : []),
             ],
           }),
@@ -400,57 +445,84 @@ export function buildDocxDocument(doc: ND30Document): Document {
                 alignment: AlignmentType.CENTER,
                 spacing: { before: 40, after: 60, line: 260 },
                 children: [
-                  makeRun(formatND30Date(doc), { sizePt: 13, italics: true }),
+                  makeRun(hasDate ? formatND30Date(doc) : '', {
+                    sizePt: 13,
+                    italics: true,
+                  }),
                 ],
               }),
             ],
           }),
         ],
-      }),
-    ],
+      })
+    );
+  }
+
+  const headerTable = new Table({
+    width: { size: CONTENT_WIDTH_TWIP, type: WidthType.DXA },
+    columnWidths: [leftColWidth, rightColWidth],
+    layout: TableLayoutType.FIXED,
+    borders: NO_BORDERS,
+    rows: headerRows,
   });
 
-  const titleBlock: Paragraph[] = !isCongVan
-    ? [
+  // Title, multi-line subject, optional italic subtitle, and optional rule (ONLY if showSubjectLine === true)
+  const titleBlock: Paragraph[] = [];
+  if (hasCenteredTitle) {
+    if (doc.docTitle.trim()) {
+      titleBlock.push(
         new Paragraph({
           alignment: AlignmentType.CENTER,
           spacing: { before: 280, after: 60, line: 260 },
+          children: [makeRun(doc.docTitle.trim().toUpperCase(), { sizePt: 14, bold: true })],
+        })
+      );
+    }
+    if (doc.subject.trim()) {
+      for (const line of doc.subject.trim().split('\n')) {
+        titleBlock.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { before: 0, after: 40, line: 260 },
+            children: [makeRun(line, { sizePt: 13, bold: subjectIsBold })],
+          })
+        );
+      }
+    }
+    if (doc.subjectSubtitle?.trim()) {
+      for (const line of doc.subjectSubtitle.trim().split('\n')) {
+        titleBlock.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { before: 0, after: 40, line: 260 },
+            children: [makeRun(line, { sizePt: 13, italics: true, bold: false })],
+          })
+        );
+      }
+    }
+    if (showSubjectRule) {
+      titleBlock.push(
+        makeCenteredRule(
+          Math.round(CONTENT_WIDTH_TWIP * 0.34),
+          isQD && doc.issuerAuthority?.trim() ? 140 : 200
+        )
+      );
+    }
+    if (isQD && doc.issuerAuthority?.trim()) {
+      titleBlock.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 60, after: 120, line: 260 },
           children: [
-            makeRun((doc.docTitle || '').toUpperCase(), {
-              sizePt: 14,
+            makeRun(doc.issuerAuthority.trim().toUpperCase(), {
+              sizePt: 13,
               bold: true,
             }),
           ],
-        }),
-        ...(doc.subject.trim()
-          ? [
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { before: 0, after: 0, line: 260 },
-                children: [makeRun(doc.subject.trim(), { sizePt: 13, bold: true })],
-              }),
-              makeCenteredRule(
-                Math.round(CONTENT_WIDTH_TWIP * 0.34),
-                isQD && doc.issuerAuthority?.trim() ? 140 : 200
-              ),
-            ]
-          : []),
-        ...(isQD && doc.issuerAuthority?.trim()
-          ? [
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { before: 60, after: 120, line: 260 },
-                children: [
-                  makeRun(doc.issuerAuthority.trim().toUpperCase(), {
-                    sizePt: 13,
-                    bold: true,
-                  }),
-                ],
-              }),
-            ]
-          : []),
-      ]
-    : [];
+        })
+      );
+    }
+  }
 
   // Kính gửi block
   const recipients = doc.recipients.map((r) => r.trim()).filter(Boolean);
@@ -540,7 +612,7 @@ export function buildDocxDocument(doc: ND30Document): Document {
     );
   }
 
-  // Body elements: strictly inline sequential order (no floating tables)
+  // Body elements: strictly inline sequential order respecting per-line format overrides
   const bodyElements: (Paragraph | Table)[] = [];
   for (let bIdx = 0; bIdx < doc.blocks.length; bIdx++) {
     const block = doc.blocks[bIdx];
@@ -551,18 +623,21 @@ export function buildDocxDocument(doc: ND30Document): Document {
 
     const nextBlock = doc.blocks[bIdx + 1];
     const followedByTable = nextBlock?.type === 'table';
+    const rawLines = block.content.split('\n');
+    const lastNonEmptyIdx = rawLines.reduce(
+      (acc, l, idx) => (l.trim().length > 0 ? idx : acc),
+      -1
+    );
 
-    const lines = block.content
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
+    rawLines.forEach((rawLine, lIdx) => {
+      const text = rawLine.trim();
+      if (!text) return;
 
-    for (let lIdx = 0; lIdx < lines.length; lIdx++) {
-      const text = lines[lIdx];
+      const override = block.lineStyles?.[lIdx];
       const isLastLineBeforeTable =
-        followedByTable && lIdx === lines.length - 1 && text.endsWith(':');
+        followedByTable && lIdx === lastNonEmptyIdx && text.endsWith(':');
 
-      if (isQD && /^QUYẾT ĐỊNH:?$/i.test(text)) {
+      if (isQD && /^QUYẾT ĐỊNH:?$/i.test(text) && (!override || override === 'auto')) {
         bodyElements.push(
           new Paragraph({
             alignment: AlignmentType.CENTER,
@@ -571,23 +646,27 @@ export function buildDocxDocument(doc: ND30Document): Document {
             children: [makeRun('QUYẾT ĐỊNH:', { sizePt: 13, bold: true })],
           })
         );
-        continue;
+        return;
       }
 
-      const isBasis = isQD && /^(Căn cứ|Theo đề nghị)\s+/i.test(text);
-      const isHeading = isMajorHeadingLine(text);
-      const dieuMatch = isQD ? text.match(/^(Điều\s+\d+\.)\s*([\s\S]*)$/) : null;
+      const fmt = resolveLineFormat(text, isQD, override);
+      const dieuMatch =
+        isQD && (!override || override === 'auto')
+          ? text.match(/^(Điều\s+\d+\.)\s*([\s\S]*)$/)
+          : null;
 
       bodyElements.push(
         new Paragraph({
           alignment: AlignmentType.JUSTIFIED,
-          keepNext: isLastLineBeforeTable || (followedByTable && isHeading && lIdx === lines.length - 1),
+          keepNext:
+            isLastLineBeforeTable ||
+            (followedByTable && fmt.isSectionHeading && lIdx === lastNonEmptyIdx),
           indent: {
             firstLine:
-              isHeading && /^PHẦN\s/i.test(text) ? 0 : FIRST_LINE_INDENT_TWIP,
+              fmt.isSectionHeading && /^PHẦN\s/i.test(text) ? 0 : FIRST_LINE_INDENT_TWIP,
           },
           spacing: {
-            before: isHeading ? 120 : 0,
+            before: fmt.isSectionHeading && (!override || override === 'auto') ? 120 : 0,
             after: PARA_SPACING_AFTER_TWIP,
             line: 300,
           },
@@ -596,108 +675,135 @@ export function buildDocxDocument(doc: ND30Document): Document {
                 makeRun(dieuMatch[1], { sizePt: 13, bold: true }),
                 makeRun(dieuMatch[2] ? ` ${dieuMatch[2]}` : '', { sizePt: 13 }),
               ]
-            : [makeRun(text, { sizePt: 13, italics: isBasis, bold: isHeading })],
+            : [makeRun(text, { sizePt: 13, italics: fmt.italic, bold: fmt.bold })],
         })
       );
-    }
+    });
   }
 
-  // Footer signature block: 2-column borderless table (Nơi nhận | Chữ ký với 5 dòng trống)
+  // Footer signature block (only if Nơi nhận or Signer info present)
   const ccItems = doc.ccList.map((c) => c.trim()).filter(Boolean);
-  const blankSignatureLines: Paragraph[] = Array.from({ length: 5 }).map(
-    () =>
-      new Paragraph({
-        alignment: AlignmentType.CENTER,
-        spacing: { before: 0, after: 0, line: 280 },
-        children: [makeRun('', { sizePt: 13 })],
-      })
-  );
+  const hasFooterBlock =
+    ccItems.length > 0 || doc.signerTitle.trim().length > 0 || doc.signerName.trim().length > 0;
 
-  const footerBlockTable = new Table({
-    width: { size: CONTENT_WIDTH_TWIP, type: WidthType.DXA },
-    columnWidths: [footerLeftWidth, footerRightWidth],
-    layout: TableLayoutType.FIXED,
-    borders: NO_BORDERS,
-    rows: [
-      new TableRow({
-        cantSplit: true,
-        children: [
-          new TableCell({
-            width: { size: footerLeftWidth, type: WidthType.DXA },
-            borders: NO_CELL_BORDERS,
-            margins: { top: 240, bottom: 0, left: 0, right: 120 },
-            verticalAlign: VerticalAlign.TOP,
+  const footerBlockElements: (Paragraph | Table)[] = [];
+  if (hasFooterBlock) {
+    const blankSignatureLines: Paragraph[] = Array.from({ length: 5 }).map(
+      () =>
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 0, after: 0, line: 280 },
+          children: [makeRun('', { sizePt: 13 })],
+        })
+    );
+
+    footerBlockElements.push(
+      new Paragraph({
+        spacing: { before: 160, after: 0, line: 100 },
+        children: [makeRun('', { sizePt: 4 })],
+      }),
+      new Table({
+        width: { size: CONTENT_WIDTH_TWIP, type: WidthType.DXA },
+        columnWidths: [footerLeftWidth, footerRightWidth],
+        layout: TableLayoutType.FIXED,
+        borders: NO_BORDERS,
+        rows: [
+          new TableRow({
+            cantSplit: true,
             children: [
-              new Paragraph({
-                alignment: AlignmentType.LEFT,
-                spacing: { before: 0, after: 40, line: 240 },
-                children: [
-                  makeRun('Nơi nhận:', {
-                    sizePt: 12,
-                    bold: true,
-                    italics: true,
-                  }),
-                ],
-              }),
-              ...ccItems.map(
-                (item) =>
-                  new Paragraph({
-                    alignment: AlignmentType.LEFT,
-                    spacing: { before: 0, after: 20, line: 240 },
-                    children: [makeRun(`- ${item}`, { sizePt: 11 })],
-                  })
-              ),
-            ],
-          }),
-          new TableCell({
-            width: { size: footerRightWidth, type: WidthType.DXA },
-            borders: NO_CELL_BORDERS,
-            margins: { top: 240, bottom: 0, left: 120, right: 0 },
-            verticalAlign: VerticalAlign.TOP,
-            children: [
-              ...(doc.signerAuthority.trim()
-                ? [
-                    new Paragraph({
-                      alignment: AlignmentType.CENTER,
-                      spacing: { before: 0, after: 20, line: 260 },
-                      children: [
-                        makeRun(doc.signerAuthority.trim().toUpperCase(), {
-                          sizePt: 13,
-                          bold: true,
+              new TableCell({
+                width: { size: footerLeftWidth, type: WidthType.DXA },
+                borders: NO_CELL_BORDERS,
+                margins: { top: 240, bottom: 0, left: 0, right: 120 },
+                verticalAlign: VerticalAlign.TOP,
+                children:
+                  ccItems.length > 0
+                    ? [
+                        new Paragraph({
+                          alignment: AlignmentType.LEFT,
+                          spacing: { before: 0, after: 40, line: 240 },
+                          children: [
+                            makeRun('Nơi nhận:', {
+                              sizePt: 12,
+                              bold: true,
+                              italics: true,
+                            }),
+                          ],
                         }),
-                      ],
-                    }),
-                  ]
-                : []),
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { before: 0, after: 0, line: 260 },
-                children: [
-                  makeRun(doc.signerTitle.trim().toUpperCase(), {
-                    sizePt: 13,
-                    bold: true,
-                  }),
-                ],
+                        ...ccItems.map(
+                          (item) =>
+                            new Paragraph({
+                              alignment: AlignmentType.LEFT,
+                              spacing: { before: 0, after: 20, line: 240 },
+                              children: [makeRun(`- ${item}`, { sizePt: 11 })],
+                            })
+                        ),
+                      ]
+                    : [new Paragraph({ children: [] })],
               }),
-              ...blankSignatureLines,
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { before: 0, after: 0, line: 260 },
+              new TableCell({
+                width: { size: footerRightWidth, type: WidthType.DXA },
+                borders: NO_CELL_BORDERS,
+                margins: { top: 240, bottom: 0, left: 120, right: 0 },
+                verticalAlign: VerticalAlign.TOP,
                 children: [
-                  makeRun(doc.signerName.trim(), {
-                    sizePt: 13,
-                    bold: true,
-                  }),
+                  ...(doc.signerAuthority.trim()
+                    ? [
+                        new Paragraph({
+                          alignment: AlignmentType.CENTER,
+                          spacing: { before: 0, after: 20, line: 260 },
+                          children: [
+                            makeRun(doc.signerAuthority.trim().toUpperCase(), {
+                              sizePt: 13,
+                              bold: true,
+                            }),
+                          ],
+                        }),
+                      ]
+                    : []),
+                  ...(doc.signerTitle.trim()
+                    ? [
+                        new Paragraph({
+                          alignment: AlignmentType.CENTER,
+                          spacing: { before: 0, after: 0, line: 260 },
+                          children: [
+                            makeRun(doc.signerTitle.trim().toUpperCase(), {
+                              sizePt: 13,
+                              bold: true,
+                            }),
+                          ],
+                        }),
+                      ]
+                    : []),
+                  ...(doc.signerTitle.trim() || doc.signerName.trim()
+                    ? blankSignatureLines
+                    : []),
+                  ...(doc.signerName.trim()
+                    ? [
+                        new Paragraph({
+                          alignment: AlignmentType.CENTER,
+                          spacing: { before: 0, after: 0, line: 260 },
+                          children: [
+                            makeRun(doc.signerName.trim(), {
+                              sizePt: 13,
+                              bold: true,
+                            }),
+                          ],
+                        }),
+                      ]
+                    : []),
+                  ...(!doc.signerTitle.trim() && !doc.signerName.trim()
+                    ? [new Paragraph({ children: [] })]
+                    : []),
                 ],
               }),
             ],
           }),
         ],
-      }),
-    ],
-  });
+      })
+    );
+  }
 
-  // Decree 30 page numbering: centered PAGE field in header, hidden on page 1 (<w:titlePg/>)
   const defaultHeader = new Header({
     children: [
       new Paragraph({
@@ -745,7 +851,7 @@ export function buildDocxDocument(doc: ND30Document): Document {
 
   return new Document({
     creator: 'ND30 Studio',
-    title: `${doc.docNumber} - ${doc.subject}`,
+    title: `${doc.docNumber} - ${doc.subject.replace(/\n/g, ' ')}`.trim(),
     description: 'Văn bản hành chính chuẩn Phụ lục I Nghị định 30/2020/NĐ-CP',
     styles: {
       default: {
@@ -794,11 +900,7 @@ export function buildDocxDocument(doc: ND30Document): Document {
           ...titleBlock,
           ...recipientElements,
           ...bodyElements,
-          new Paragraph({
-            spacing: { before: 160, after: 0, line: 100 },
-            children: [makeRun('', { sizePt: 4 })],
-          }),
-          footerBlockTable,
+          ...footerBlockElements,
         ],
       },
     ],
@@ -811,7 +913,9 @@ export async function exportDocx(doc: ND30Document): Promise<void> {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  const safeName = (doc.docNumber || 'van-ban-nd30').replace(/[^\w\-]+/g, '_');
+  const safeName = (doc.docNumber || doc.docTitle || 'van-ban-nd30')
+    .replace(/[^\w\-]+/g, '_')
+    .slice(0, 60);
   a.download = `${safeName}.docx`;
   document.body.appendChild(a);
   a.click();

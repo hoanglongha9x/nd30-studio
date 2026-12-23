@@ -1,9 +1,9 @@
-import type { ND30Document } from '../types/nd30.ts';
+import type { ND30Document, TableCellData } from '../types/nd30.ts';
 import { formatND30Date } from '../utils/nd30Auditor.ts';
 import {
-  inferColumnAlignment,
-  isMajorHeadingLine,
+  getTableColCount,
   normalizeColumnWidths,
+  resolveLineFormat,
 } from '../utils/blocks.ts';
 
 interface PaperPreviewProps {
@@ -18,8 +18,46 @@ export function PaperPreview({
   scale = 1,
 }: PaperPreviewProps) {
   const isCongVan = doc.docType === 'cong-van';
+  const hasCenteredTitle = !isCongVan || doc.docTitle.trim().length > 0;
   const isQD = doc.docType === 'quyet-dinh';
   const formattedDate = formatND30Date(doc);
+  const hasDocNumber = doc.docNumber.trim().length > 0;
+  const hasDate = Boolean(doc.location.trim() || doc.day.trim() || doc.month.trim() || doc.year.trim());
+  const subjectIsBold = doc.subjectBold !== false;
+  const showSubjectRule = Boolean(doc.showSubjectLine);
+
+  const renderCell = (
+    cell: TableCellData,
+    cIdx: number,
+    isBordered: boolean,
+    rowH: number,
+    isHeaderCell: boolean
+  ) => {
+    if (cell.mergedInto) return null;
+    const borderClass = isBordered ? 'border border-black' : 'border-0';
+    const align = cell.align ?? (isHeaderCell ? 'center' : 'left');
+    const alignClass =
+      align === 'center' ? 'text-center' : align === 'right' ? 'text-right' : 'text-left';
+    const fontWeightClass = cell.bold ? 'font-bold' : 'font-normal';
+    const fontStyleClass = cell.italic ? 'italic' : '';
+    const vAlignClass = isHeaderCell ? 'align-middle' : 'align-top';
+    const Tag = isHeaderCell ? 'th' : 'td';
+
+    return (
+      <Tag
+        key={cIdx}
+        colSpan={cell.colSpan && cell.colSpan > 1 ? cell.colSpan : undefined}
+        rowSpan={cell.rowSpan && cell.rowSpan > 1 ? cell.rowSpan : undefined}
+        className={`${borderClass} px-[6pt] py-[4pt] break-words ${alignClass} ${fontWeightClass} ${fontStyleClass} ${vAlignClass}`}
+        style={{
+          whiteSpace: 'pre-line',
+          height: rowH > 0 ? `${rowH}mm` : undefined,
+        }}
+      >
+        {cell.text || (isHeaderCell ? '\u00A0' : '')}
+      </Tag>
+    );
+  };
 
   return (
     <div
@@ -43,16 +81,18 @@ export function PaperPreview({
               : 'min-h-[257mm] flex flex-col'
           }
         >
-          {/* Header table: Cơ quan ban hành & Quốc hiệu Tiêu ngữ */}
+          {/* Header table: Cơ quan ban hành & Quốc hiệu Tiêu ngữ (strictly borderless) */}
           <div className="grid grid-cols-[44%_56%] text-center items-start gap-2">
             <div>
               <div className="text-[12pt] uppercase leading-tight tracking-[0.01em]">
                 {doc.parentAgency || '\u00A0'}
               </div>
-              <div className="mt-[2pt] inline-block text-[12pt] font-bold uppercase leading-tight">
-                {doc.issuingAgency || 'TÊN CƠ QUAN BAN HÀNH'}
-                <div className="mx-auto mt-[3pt] w-[42%] border-b border-black" />
-              </div>
+              {doc.issuingAgency.trim() && (
+                <div className="mt-[2pt] inline-block text-[12pt] font-bold uppercase leading-tight">
+                  {doc.issuingAgency}
+                  <div className="mx-auto mt-[3pt] w-[42%] border-b border-black" />
+                </div>
+              )}
             </div>
             <div>
               <div className="text-[12pt] font-bold uppercase leading-tight tracking-[0.01em]">
@@ -65,34 +105,58 @@ export function PaperPreview({
             </div>
           </div>
 
-          {/* Số, ký hiệu & Địa danh ngày tháng */}
-          <div className="mt-[10pt] grid grid-cols-[44%_56%] text-center items-start gap-2">
-            <div>
-              <div className="text-[13pt] leading-tight">
-                Số: {doc.docNumber || '.../...'}
+          {/* Số, ký hiệu & Địa danh ngày tháng (hide "Số:" when empty!) */}
+          {(hasDocNumber || (isCongVan && doc.subject.trim()) || hasDate) && (
+            <div className="mt-[10pt] grid grid-cols-[44%_56%] text-center items-start gap-2">
+              <div>
+                {hasDocNumber && (
+                  <div className="text-[13pt] leading-tight">
+                    Số: {doc.docNumber.trim()}
+                  </div>
+                )}
+                {!hasCenteredTitle && doc.subject.trim() && (
+                  <div
+                    className={`mt-[5pt] px-1 text-[12pt] leading-[1.3] ${subjectIsBold ? 'font-bold' : 'font-normal'}`}
+                    style={{ whiteSpace: 'pre-line' }}
+                  >
+                    {doc.subject.trim()}
+                  </div>
+                )}
               </div>
-              {isCongVan && (
-                <div className="mt-[5pt] px-1 text-[12pt] leading-[1.3]">
-                  {doc.subject || 'V/v ...'}
+              <div className="text-[13pt] italic leading-tight">
+                {hasDate ? formattedDate : '\u00A0'}
+              </div>
+            </div>
+          )}
+
+          {/* Document title, multi-line trích yếu & optional subtitle */}
+          {hasCenteredTitle && (doc.docTitle.trim() || doc.subject.trim() || doc.subjectSubtitle?.trim()) && (
+            <div className="mt-[20pt] mb-[12pt] text-center">
+              {doc.docTitle.trim() && (
+                <div className="text-[14pt] font-bold uppercase leading-tight">
+                  {doc.docTitle.trim()}
                 </div>
               )}
-            </div>
-            <div className="text-[13pt] italic leading-tight">
-              {formattedDate}
-            </div>
-          </div>
-
-          {/* Document title for non-Công văn */}
-          {!isCongVan && (
-            <div className="mt-[20pt] mb-[12pt] text-center">
-              <div className="text-[14pt] font-bold uppercase leading-tight">
-                {doc.docTitle || 'THÔNG BÁO'}
-              </div>
-              {doc.subject && (
-                <div className="mx-auto mt-[5pt] max-w-[85%] text-[13pt] font-bold leading-[1.32]">
-                  {doc.subject}
-                  <div className="mx-auto mt-[5pt] w-[32%] border-b border-black" />
+              {doc.subject.trim() && (
+                <div
+                  className={`mx-auto mt-[5pt] max-w-[90%] text-[13pt] leading-[1.35] ${
+                    subjectIsBold ? 'font-bold' : 'font-normal'
+                  }`}
+                  style={{ whiteSpace: 'pre-line' }}
+                >
+                  {doc.subject.trim()}
                 </div>
+              )}
+              {doc.subjectSubtitle?.trim() && (
+                <div
+                  className="mx-auto mt-[3pt] max-w-[90%] text-[13pt] italic font-normal leading-[1.35]"
+                  style={{ whiteSpace: 'pre-line' }}
+                >
+                  {doc.subjectSubtitle.trim()}
+                </div>
+              )}
+              {showSubjectRule && (
+                <div className="mx-auto mt-[6pt] w-[32%] border-b border-black" />
               )}
               {isQD && doc.issuerAuthority?.trim() && (
                 <div className="mt-[12pt] text-[13pt] font-bold uppercase leading-tight">
@@ -123,16 +187,18 @@ export function PaperPreview({
             </div>
           )}
 
-          {/* Structured body blocks: text blocks & administrative tables */}
+          {/* Structured body blocks: text blocks & unified-row tables */}
           <div className={doc.recipients.length === 0 ? 'mt-[12pt] space-y-[7pt]' : 'space-y-[7pt]'}>
             {doc.blocks.map((block) => {
               if (block.type === 'table') {
-                const colCount = Math.max(1, block.headers.length);
+                const colCount = Math.max(1, getTableColCount(block.rows));
                 const colWidthsPct = normalizeColumnWidths(block.columnWidths, colCount);
                 const isBordered = block.bordered !== false;
                 const borderClass = isBordered ? 'border border-black' : 'border-0';
                 const fontClass = colCount > 5 ? 'text-[10.5pt]' : 'text-[12pt]';
-                const headerH = block.rowHeights?.[0] ?? 0;
+                const hasHeader = Boolean(block.hasHeaderRow);
+                const firstRow = block.rows[0];
+                const bodyRows = hasHeader ? block.rows.slice(1) : block.rows;
 
                 return (
                   <div
@@ -157,58 +223,40 @@ export function PaperPreview({
                           <col key={cIdx} style={{ width: `${pct}%` }} />
                         ))}
                       </colgroup>
-                      <thead>
-                        <tr
-                          style={{
-                            height: headerH > 0 ? `${headerH}mm` : undefined,
-                          }}
-                        >
-                          {block.headers.map((h, cIdx) => (
-                            <th
-                              key={cIdx}
-                              className={`${borderClass} px-[6pt] py-[5pt] text-center font-bold align-middle break-words`}
-                              style={{
-                                whiteSpace: 'pre-line',
-                                height: headerH > 0 ? `${headerH}mm` : undefined,
-                              }}
-                            >
-                              {h || '\u00A0'}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
+                      {hasHeader && firstRow && (
+                        <thead>
+                          <tr
+                            style={{
+                              height:
+                                (block.rowHeights?.[0] ?? 0) > 0
+                                  ? `${block.rowHeights![0]}mm`
+                                  : undefined,
+                            }}
+                          >
+                            {firstRow.map((cell, cIdx) =>
+                              renderCell(
+                                cell,
+                                cIdx,
+                                isBordered,
+                                block.rowHeights?.[0] ?? 0,
+                                true
+                              )
+                            )}
+                          </tr>
+                        </thead>
+                      )}
                       <tbody>
-                        {block.rows.map((row, rIdx) => {
-                          const rowH = block.rowHeights?.[rIdx + 1] ?? 0;
+                        {bodyRows.map((row, rOffset) => {
+                          const realRowIdx = hasHeader ? rOffset + 1 : rOffset;
+                          const rowH = block.rowHeights?.[realRowIdx] ?? 0;
                           return (
                             <tr
-                              key={rIdx}
-                              style={{
-                                height: rowH > 0 ? `${rowH}mm` : undefined,
-                              }}
+                              key={realRowIdx}
+                              style={{ height: rowH > 0 ? `${rowH}mm` : undefined }}
                             >
-                              {block.headers.map((h, cIdx) => {
-                                const align =
-                                  block.alignments?.[cIdx] ?? inferColumnAlignment(h);
-                                const alignClass =
-                                  align === 'center'
-                                    ? 'text-center'
-                                    : align === 'right'
-                                      ? 'text-right'
-                                      : 'text-left';
-                                return (
-                                  <td
-                                    key={cIdx}
-                                    className={`${borderClass} px-[6pt] py-[4pt] align-top break-words ${alignClass}`}
-                                    style={{
-                                      whiteSpace: 'pre-line',
-                                      height: rowH > 0 ? `${rowH}mm` : undefined,
-                                    }}
-                                  >
-                                    {row[cIdx] ?? ''}
-                                  </td>
-                                );
-                              })}
+                              {row.map((cell, cIdx) =>
+                                renderCell(cell, cIdx, isBordered, rowH, false)
+                              )}
                             </tr>
                           );
                         })}
@@ -218,21 +266,20 @@ export function PaperPreview({
                 );
               }
 
-              // Text block: each newline renders as a standard paragraph
-              const lines = block.content
-                .split('\n')
-                .map((l) => l.trimEnd())
-                .filter((l) => l.trim().length > 0);
-
+              // Text block respecting per-line format overrides (auto / normal / bold / italic / bold-italic)
+              const rawLines = block.content.split('\n');
               return (
                 <div
                   key={block.id}
                   data-preview-block-id={block.id}
                   className="space-y-[6pt]"
                 >
-                  {lines.map((rawLine, lIdx) => {
+                  {rawLines.map((rawLine, lIdx) => {
                     const trimmed = rawLine.trim();
-                    if (isQD && /^QUYẾT ĐỊNH:?$/i.test(trimmed)) {
+                    if (!trimmed) return null;
+
+                    const override = block.lineStyles?.[lIdx];
+                    if (isQD && /^QUYẾT ĐỊNH:?$/i.test(trimmed) && (!override || override === 'auto')) {
                       return (
                         <p
                           key={lIdx}
@@ -243,19 +290,24 @@ export function PaperPreview({
                       );
                     }
 
-                    const isBasis = isQD && /^(Căn cứ|Theo đề nghị)\s+/i.test(trimmed);
-                    const isHeading = isMajorHeadingLine(trimmed);
-                    const dieuMatch = isQD
-                      ? trimmed.match(/^(Điều\s+\d+\.)\s*([\s\S]*)$/)
-                      : null;
+                    const fmt = resolveLineFormat(trimmed, isQD, override);
+                    const dieuMatch =
+                      isQD && (!override || override === 'auto')
+                        ? trimmed.match(/^(Điều\s+\d+\.)\s*([\s\S]*)$/)
+                        : null;
 
                     return (
                       <p
                         key={lIdx}
                         className={`m-0 text-justify text-[13pt] leading-[1.42] ${
-                          isBasis ? 'italic' : ''
-                        } ${isHeading ? 'font-bold mt-[8pt]' : ''}`}
-                        style={{ textIndent: isHeading && /^PHẦN\s/i.test(trimmed) ? '0' : '1.27cm' }}
+                          fmt.bold ? 'font-bold' : 'font-normal'
+                        } ${fmt.italic ? 'italic' : ''} ${
+                          fmt.isSectionHeading && (!override || override === 'auto') ? 'mt-[8pt]' : ''
+                        }`}
+                        style={{
+                          textIndent:
+                            fmt.isSectionHeading && /^PHẦN\s/i.test(trimmed) ? '0' : '1.27cm',
+                        }}
                       >
                         {dieuMatch ? (
                           <>
@@ -273,33 +325,45 @@ export function PaperPreview({
           </div>
 
           {/* Nơi nhận & Chữ ký */}
-          <div className="mt-[22pt] grid grid-cols-[48%_52%] items-start gap-2">
-            <div className="text-left">
-              <div className="text-[12pt] font-bold italic leading-tight">
-                Nơi nhận:
+          {(doc.ccList.some((c) => c.trim()) || doc.signerTitle.trim() || doc.signerName.trim()) && (
+            <div className="mt-[22pt] grid grid-cols-[48%_52%] items-start gap-2">
+              <div className="text-left">
+                {doc.ccList.some((c) => c.trim()) && (
+                  <>
+                    <div className="text-[12pt] font-bold italic leading-tight">
+                      Nơi nhận:
+                    </div>
+                    <div className="mt-[3pt] space-y-[1.5pt] text-[11pt] leading-[1.3]">
+                      {doc.ccList.map((item, idx) => (
+                        <div key={idx}>- {item}</div>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
-              <div className="mt-[3pt] space-y-[1.5pt] text-[11pt] leading-[1.3]">
-                {doc.ccList.map((item, idx) => (
-                  <div key={idx}>- {item}</div>
-                ))}
-              </div>
-            </div>
 
-            <div className="text-center">
-              {doc.signerAuthority && (
-                <div className="text-[13pt] font-bold uppercase leading-tight">
-                  {doc.signerAuthority}
-                </div>
-              )}
-              <div className="text-[13pt] font-bold uppercase leading-tight">
-                {doc.signerTitle || 'CHỨC VỤ NGƯỜI KÝ'}
-              </div>
-              <div className="h-[68pt]" />
-              <div className="text-[13pt] font-bold leading-tight">
-                {doc.signerName || '(Chưa nhập họ tên)'}
+              <div className="text-center">
+                {doc.signerAuthority && (
+                  <div className="text-[13pt] font-bold uppercase leading-tight">
+                    {doc.signerAuthority}
+                  </div>
+                )}
+                {doc.signerTitle.trim() && (
+                  <div className="text-[13pt] font-bold uppercase leading-tight">
+                    {doc.signerTitle}
+                  </div>
+                )}
+                {(doc.signerTitle.trim() || doc.signerName.trim()) && (
+                  <div className="h-[68pt]" />
+                )}
+                {doc.signerName.trim() && (
+                  <div className="text-[13pt] font-bold leading-tight">
+                    {doc.signerName}
+                  </div>
+                )}
               </div>
             </div>
-          </div>
+          )}
 
           {/* Footer contact info pushed to bottom */}
           {doc.contactNote && (

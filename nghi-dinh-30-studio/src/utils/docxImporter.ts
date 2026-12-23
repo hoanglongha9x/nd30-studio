@@ -5,10 +5,10 @@ import type {
   DocxPhysicalMeta,
   ND30Document,
   TableAlignment,
+  TableCellData,
 } from '../types/nd30.ts';
 import {
-  inferColumnAlignment,
-  makeTableBlock,
+  makeTableBlockFromCells,
   makeTextBlock,
   mergeAdjacentTextBlocks,
   normalizeColumnWidths,
@@ -46,13 +46,15 @@ function getAttr(tagAttrs: string, attrName: string): string | undefined {
   return m ? m[1] : undefined;
 }
 
-function extractParagraphText(pXml: string): string {
-  // Strip any embedded drawing/picture/logo objects so header agency text stays pure Decree 30
-  const cleanedXml = pXml
+function stripDrawings(xml: string): string {
+  return xml
     .replace(/<w:drawing\b[\s\S]*?<\/w:drawing>/g, '')
     .replace(/<w:pict\b[\s\S]*?<\/w:pict>/g, '')
     .replace(/<w:object\b[\s\S]*?<\/w:object>/g, '');
+}
 
+function extractParagraphText(pXml: string): string {
+  const cleanedXml = stripDrawings(pXml);
   const hasNumPr = /<w:numPr(?:\s|>|\/)/.test(cleanedXml);
   const parts: string[] = [];
 
@@ -82,6 +84,68 @@ function extractParagraphText(pXml: string): string {
   return text;
 }
 
+function hasBooleanPropOn(xml: string, tag: 'b' | 'i'): boolean {
+  const re = new RegExp(`<w:${tag}\\b([^/>]*)\\/?>`, 'g');
+  const matches = [...xml.matchAll(re)];
+  if (matches.length === 0) return false;
+  return matches.some((m) => {
+    const val = getAttr(m[1], 'w:val')?.toLowerCase();
+    return val !== '0' && val !== 'false' && val !== 'off';
+  });
+}
+
+/**
+ * Checks whether a fragment (paragraph/cell) is predominantly bold or italic
+ * by inspecting `<w:r>` runs that carry actual text (ignoring empty formatting tags).
+ */
+function detectRunStyles(xml: string): { bold: boolean; italic: boolean } {
+  const runRegex = /<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g;
+  let totalChars = 0;
+  let boldChars = 0;
+  let italicChars = 0;
+
+  let m: RegExpExecArray | null;
+  while ((m = runRegex.exec(stripDrawings(xml))) !== null) {
+    const rXml = m[1];
+    const tMatches = [...rXml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)];
+    const text = tMatches.map((t) => decodeXmlEntities(t[1])).join('').trim();
+    if (!text) continue;
+    const len = text.length;
+    totalChars += len;
+    const rPrMatch = rXml.match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/);
+    if (rPrMatch) {
+      if (hasBooleanPropOn(rPrMatch[1], 'b')) boldChars += len;
+      if (hasBooleanPropOn(rPrMatch[1], 'i')) italicChars += len;
+    }
+  }
+
+  if (totalChars === 0) {
+    // Fallback check on paragraph pPr/rPr
+    const pPrRpr = xml.match(/<w:pPr\b[\s\S]*?<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/);
+    if (pPrRpr) {
+      return {
+        bold: hasBooleanPropOn(pPrRpr[1], 'b'),
+        italic: hasBooleanPropOn(pPrRpr[1], 'i'),
+      };
+    }
+    return { bold: false, italic: false };
+  }
+
+  return {
+    bold: boldChars > totalChars * 0.5,
+    italic: italicChars > totalChars * 0.5,
+  };
+}
+
+function hasParagraphBottomBorder(pXml: string): boolean {
+  const bdrMatch = pXml.match(/<w:pBdr\b[^>]*>([\s\S]*?)<\/w:pBdr>/);
+  if (!bdrMatch) return false;
+  const botMatch = bdrMatch[1].match(/<w:bottom\b([^/>]*)\/?>/);
+  if (!botMatch) return false;
+  const val = (getAttr(botMatch[1], 'w:val') || '').toLowerCase();
+  return Boolean(val && val !== 'none' && val !== 'nil');
+}
+
 function extractParagraphsFromFragment(xmlFragment: string): string[] {
   const result: string[] = [];
   const pRegex = /<w:p(?:\s[^>]*)?>([\s\S]*?)<\/w:p>/g;
@@ -93,28 +157,30 @@ function extractParagraphsFromFragment(xmlFragment: string): string[] {
   return result;
 }
 
-interface ParsedCell {
-  lines: string[];
-  align?: TableAlignment;
-  widthTwip?: number;
-}
-
-interface ParsedTable {
-  rows: ParsedCell[][];
+interface ParsedRichTable {
+  rows: TableCellData[][];
+  hasHeaderRow: boolean;
   rowHeightsMm: number[];
   columnWidthsPct?: number[];
   bordered: boolean;
 }
 
-function extractRichTable(tblXml: string): ParsedTable {
-  // 1. Read <w:tblGrid><w:gridCol w:w="..."/> for column widths
-  let rawGridWidths: number[] = [];
+/**
+ * Parses an OOXML `<w:tbl>` into a rectangular matrix of `TableCellData[][]`:
+ * - Exact column count from `<w:tblGrid><w:gridCol/>` (or max row span sum)
+ * - Expands `<w:gridSpan w:val="N"/>` into `colSpan: N` + `mergedInto: true` placeholders
+ * - Resolves `<w:vMerge w:val="restart"/>` and `<w:vMerge/>` into `rowSpan` + `mergedInto: true`
+ * - Reads exact `<w:b/>` / `<w:i/>` / `<w:jc/>` per cell (never forces row 0 bold!)
+ */
+function parseRichTable(tblXml: string): ParsedRichTable {
+  // 1. Read <w:tblGrid><w:gridCol w:w="..."/>
+  const gridWidths: number[] = [];
   const tblGridMatch = tblXml.match(/<w:tblGrid\b[^>]*>([\s\S]*?)<\/w:tblGrid>/);
   if (tblGridMatch) {
     for (const gm of tblGridMatch[1].matchAll(/<w:gridCol\b([^/>]*)\/?>/g)) {
       const wAttr = getAttr(gm[1], 'w:w');
       const w = wAttr ? parseInt(wAttr, 10) : NaN;
-      if (!isNaN(w) && w > 0) rawGridWidths.push(w);
+      if (!isNaN(w) && w > 0) gridWidths.push(w);
     }
   }
 
@@ -123,32 +189,67 @@ function extractRichTable(tblXml: string): ParsedTable {
   const tblBordersMatch = tblXml.match(/<w:tblBorders\b[^>]*>([\s\S]*?)<\/w:tblBorders>/);
   if (tblBordersMatch) {
     const bXml = tblBordersMatch[1];
-    const borderVals = [...bXml.matchAll(/<w:(?:top|bottom|left|right|insideH|insideV)\b[^>]*w:val="([^"]+)"/g)].map(
-      (m) => m[1].toLowerCase()
-    );
+    const borderVals = [
+      ...bXml.matchAll(/<w:(?:top|bottom|left|right|insideH|insideV)\b[^>]*w:val="([^"]+)"/g),
+    ].map((m) => m[1].toLowerCase());
     if (borderVals.length > 0 && borderVals.every((v) => v === 'none' || v === 'nil')) {
       bordered = false;
     }
   }
 
-  // 3. Parse rows, <w:trHeight>, and cells (<w:tcW>, <w:jc>, multiline <w:p>)
-  const rows: ParsedCell[][] = [];
+  // 3. Parse raw rows
+  const trMatches = [...tblXml.matchAll(/<w:tr(?:\s[^>]*)?>([\s\S]*?)<\/w:tr>/g)];
   const rowHeightsMm: number[] = [];
-  const trRegex = /<w:tr(?:\s[^>]*)?>([\s\S]*?)<\/w:tr>/g;
-  let trMatch: RegExpExecArray | null;
-  while ((trMatch = trRegex.exec(tblXml)) !== null) {
+  let hasHeaderRow = false;
+
+  const parsedRows: TableCellData[][] = [];
+  // Tracks active vMerge origin cell coordinate for each grid column
+  const activeVMergeOrigin = new Map<number, { r: number; c: number; span: number }>();
+
+  let maxCols = gridWidths.length;
+
+  trMatches.forEach((trMatch, rIdx) => {
     const trXml = trMatch[1];
+
+    // Check <w:tblHeader/> on row 0
+    if (rIdx === 0 && /<w:tblHeader\b/.test(trXml)) {
+      const hdrTag = trXml.match(/<w:tblHeader\b([^/>]*)\/?>/);
+      const hdrVal = hdrTag ? getAttr(hdrTag[1], 'w:val')?.toLowerCase() : undefined;
+      if (hdrVal !== '0' && hdrVal !== 'false' && hdrVal !== 'off') {
+        hasHeaderRow = true;
+      }
+    }
+
+    // Row height
     const trHeightMatch = trXml.match(/<w:trHeight\b([^/>]*)\/?>/);
     const trValAttr = trHeightMatch ? getAttr(trHeightMatch[1], 'w:val') : undefined;
     const trTwip = trValAttr ? parseInt(trValAttr, 10) : 0;
     rowHeightsMm.push(!isNaN(trTwip) && trTwip > 0 ? twipsToMm(trTwip) : 0);
 
-    const cells: ParsedCell[] = [];
-    const tcRegex = /<w:tc(?:\s[^>]*)?>([\s\S]*?)<\/w:tc>/g;
-    let tcMatch: RegExpExecArray | null;
-    while ((tcMatch = tcRegex.exec(trXml)) !== null) {
+    const rowCells: TableCellData[] = [];
+    let colCursor = 0;
+
+    const tcMatches = [...trXml.matchAll(/<w:tc(?:\s[^>]*)?>([\s\S]*?)<\/w:tc>/g)];
+    for (const tcMatch of tcMatches) {
       const cellXml = tcMatch[1];
+      const tcPrMatch = cellXml.match(/<w:tcPr\b[^>]*>([\s\S]*?)<\/w:tcPr>/);
+      const tcPrXml = tcPrMatch ? tcPrMatch[1] : '';
+
+      // Horizontal span (<w:gridSpan w:val="N"/>)
+      const gsMatch = tcPrXml.match(/<w:gridSpan\b([^/>]*)\/?>/);
+      const gsVal = gsMatch ? parseInt(getAttr(gsMatch[1], 'w:val') || '1', 10) : 1;
+      const colSpan = !isNaN(gsVal) && gsVal > 1 ? gsVal : 1;
+
+      // Vertical merge (<w:vMerge w:val="restart"/> or <w:vMerge/> / continue)
+      const vmMatch = tcPrXml.match(/<w:vMerge\b([^/>]*)\/?>/);
+      const hasVMerge = Boolean(vmMatch);
+      const vmVal = vmMatch ? (getAttr(vmMatch[1], 'w:val') || 'continue').toLowerCase() : undefined;
+
+      // Extract text (joining <w:p> inside <w:tc> with \n)
       const lines = extractParagraphsFromFragment(cellXml);
+      const text = lines.join('\n').trim();
+
+      // Alignment
       let align: TableAlignment | undefined;
       const jcMatch = cellXml.match(/<w:jc\b[^>]*w:val="([^"]+)"/i);
       if (jcMatch) {
@@ -157,35 +258,85 @@ function extractRichTable(tblXml: string): ParsedTable {
         else if (val === 'right' || val === 'end') align = 'right';
         else if (val === 'left' || val === 'start') align = 'left';
       }
-      const tcWMatch = cellXml.match(/<w:tcW\b([^/>]*)\/?>/);
-      const tcWVal = tcWMatch ? getAttr(tcWMatch[1], 'w:w') : undefined;
-      const widthTwip = tcWVal ? parseInt(tcWVal, 10) : undefined;
-      cells.push({
-        lines,
-        align,
-        widthTwip: widthTwip && !isNaN(widthTwip) && widthTwip > 0 ? widthTwip : undefined,
-      });
+
+      // Actual bold / italic from source runs (do NOT force bold!)
+      const styles = detectRunStyles(cellXml);
+
+      if (hasVMerge && vmVal !== 'restart') {
+        // Continuation cell: increment active origin rowSpan and mark slots mergedInto
+        const origin = activeVMergeOrigin.get(colCursor);
+        if (origin) {
+          const originCell = parsedRows[origin.r]?.[origin.c];
+          if (originCell) {
+            originCell.rowSpan = (originCell.rowSpan ?? 1) + 1;
+          }
+        }
+        for (let k = 0; k < colSpan; k++) {
+          rowCells[colCursor + k] = { text: '', mergedInto: true };
+        }
+      } else {
+        // Normal cell or vMerge restart origin
+        rowCells[colCursor] = {
+          text,
+          ...(colSpan > 1 ? { colSpan } : {}),
+          bold: styles.bold,
+          italic: styles.italic,
+          ...(align ? { align } : {}),
+        };
+        for (let k = 1; k < colSpan; k++) {
+          rowCells[colCursor + k] = { text: '', mergedInto: true };
+        }
+        if (hasVMerge && vmVal === 'restart') {
+          activeVMergeOrigin.set(colCursor, { r: rIdx, c: colCursor, span: colSpan });
+          for (let k = 1; k < colSpan; k++) {
+            activeVMergeOrigin.delete(colCursor + k);
+          }
+        } else {
+          for (let k = 0; k < colSpan; k++) {
+            activeVMergeOrigin.delete(colCursor + k);
+          }
+        }
+      }
+
+      colCursor += colSpan;
+    }
+
+    if (colCursor > maxCols) maxCols = colCursor;
+    parsedRows.push(rowCells);
+  });
+
+  // Pad missing trailing cells quietly with empty text (NO fake "Cột 3" labels!)
+  const finalColCount = Math.max(1, maxCols);
+  const normRows: TableCellData[][] = parsedRows.map((row) =>
+    Array.from({ length: finalColCount }, (_, c) =>
+      row[c] ? row[c] : { text: '' }
+    )
+  );
+
+  const columnWidthsPct =
+    gridWidths.length > 0 && finalColCount > 0
+      ? normalizeColumnWidths(gridWidths, finalColCount)
+      : undefined;
+
+  return {
+    rows: normRows,
+    hasHeaderRow,
+    rowHeightsMm,
+    columnWidthsPct,
+    bordered,
+  };
+}
+
+function extractTableTextMatrix(tblXml: string): string[][][] {
+  const rows: string[][][] = [];
+  for (const trMatch of tblXml.matchAll(/<w:tr(?:\s[^>]*)?>([\s\S]*?)<\/w:tr>/g)) {
+    const cells: string[][] = [];
+    for (const tcMatch of trMatch[1].matchAll(/<w:tc(?:\s[^>]*)?>([\s\S]*?)<\/w:tc>/g)) {
+      cells.push(extractParagraphsFromFragment(tcMatch[1]));
     }
     if (cells.length > 0) rows.push(cells);
   }
-
-  // Fallback column widths from first row <w:tcW> if <w:tblGrid> missing
-  if (rawGridWidths.length === 0 && rows[0]) {
-    const tcWs = rows[0].map((c) => c.widthTwip || 0);
-    if (tcWs.every((w) => w > 0)) rawGridWidths = tcWs;
-  }
-
-  const colCount = rows.length > 0 ? Math.max(...rows.map((r) => r.length)) : 0;
-  const columnWidthsPct =
-    rawGridWidths.length > 0 && colCount > 0
-      ? normalizeColumnWidths(rawGridWidths, colCount)
-      : undefined;
-
-  return { rows, rowHeightsMm, columnWidthsPct, bordered };
-}
-
-function extractTableMatrix(tblXml: string): string[][][] {
-  return extractRichTable(tblXml).rows.map((row) => row.map((c) => c.lines));
+  return rows;
 }
 
 interface BodyBlock {
@@ -266,11 +417,8 @@ function hasPageField(xml: string): boolean {
 }
 
 function isPageFieldCentered(xml: string): boolean {
-  const pRegex = /<w:p(?:\s[^>]*)?>([\s\S]*?)<\/w:p>/g;
-  let m: RegExpExecArray | null;
-  while ((m = pRegex.exec(xml)) !== null) {
-    const pXml = m[1];
-    if (hasPageField(pXml) && /<w:jc[^>]*w:val="center"/i.test(pXml)) {
+  for (const m of xml.matchAll(/<w:p(?:\s[^>]*)?>([\s\S]*?)<\/w:p>/g)) {
+    if (hasPageField(m[1]) && /<w:jc[^>]*w:val="center"/i.test(m[1])) {
       return true;
     }
   }
@@ -341,8 +489,7 @@ async function inspectPhysicalMeta(
   const addFont = (name: string | undefined, weight = 1) => {
     if (!name) return;
     const trimmed = name.trim();
-    if (!trimmed) return;
-    fontCounts.set(trimmed, (fontCounts.get(trimmed) || 0) + weight);
+    if (trimmed) fontCounts.set(trimmed, (fontCounts.get(trimmed) || 0) + weight);
   };
 
   const docDefaultsMatch = stylesXml.match(/<w:docDefaults>([\s\S]*?)<\/w:docDefaults>/);
@@ -357,14 +504,12 @@ async function inspectPhysicalMeta(
     );
   }
 
-  const runRegex = /<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g;
   const targetXmlForRuns =
     bodyParagraphIndices.length > 0
       ? bodyParagraphIndices.map((i) => blocks[i].xml).join('\n')
       : documentXml;
 
-  let runMatch: RegExpExecArray | null;
-  while ((runMatch = runRegex.exec(targetXmlForRuns)) !== null) {
+  for (const runMatch of targetXmlForRuns.matchAll(/<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g)) {
     const rXml = runMatch[1];
     if (!/<w:t[\s>]/.test(rXml)) continue;
     const fMatch = rXml.match(/<w:rFonts\b([^/>]*)\/?>/);
@@ -483,12 +628,7 @@ function parseDateLine(line: string): {
     /^(.*?),\s*ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})/i
   );
   if (m) {
-    return {
-      location: m[1].trim(),
-      day: m[2].trim(),
-      month: m[3].trim(),
-      year: m[4].trim(),
-    };
+    return { location: m[1].trim(), day: m[2].trim(), month: m[3].trim(), year: m[4].trim() };
   }
   const m2 = line.match(/ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})/i);
   if (m2) {
@@ -510,6 +650,9 @@ function detectDocType(title: string, docNumber: string): DocType {
 function stripLeadingDash(value: string): string {
   return value.replace(/^[-–•]\s*/, '').trim();
 }
+
+const KNOWN_TITLE_REGEX =
+  /^(THÔNG BÁO|TỜ TRÌNH|KẾ HOẠCH|QUYẾT ĐỊNH|GIẤY MỜI|THỂ LỆ(?:\s+CUỘC\s+THI)?|QUY CHẾ|BÁO CÁO|BIÊN BẢN|PHIẾU(?:\s+[A-ZÀ-ỸĐ\s]+)?|BIỂU MẪU(?:\s+[A-ZÀ-ỸĐ\s]+)?)$/i;
 
 export async function importDocxFromBuffer(
   data: ArrayBuffer | Uint8Array,
@@ -539,7 +682,10 @@ export async function importDocxFromBuffer(
   let year = '';
   let docTitle = '';
   let issuerAuthority = '';
-  let subject = '';
+  const subjectLines: string[] = [];
+  let subjectBold: boolean | undefined;
+  let subjectSubtitle = '';
+  let showSubjectLine = false;
   const recipients: string[] = [];
   const rawBodyBlocks: ContentBlock[] = [];
   const bodyParagraphIndices: number[] = [];
@@ -558,7 +704,7 @@ export async function importDocxFromBuffer(
   for (let idx = 0; idx < blocks.length; idx++) {
     const block = blocks[idx];
     if (block.type !== 'table') continue;
-    const matrix = extractTableMatrix(block.xml);
+    const matrix = extractTableTextMatrix(block.xml);
     const colCount = matrix[0]?.length || 0;
     const flat = matrix.flat(2).join(' ');
     if (
@@ -572,12 +718,12 @@ export async function importDocxFromBuffer(
     }
   }
 
-  // Footer signature table from the end (last 2-column table containing Nơi nhận:)
+  // Footer signature table from end (last 2-column table containing Nơi nhận:)
   for (let idx = blocks.length - 1; idx >= 0; idx--) {
     if (idx === headerTableIndex) continue;
     const block = blocks[idx];
     if (block.type !== 'table') continue;
-    const matrix = extractTableMatrix(block.xml);
+    const matrix = extractTableTextMatrix(block.xml);
     const colCount = matrix[0]?.length || 0;
     const flat = matrix.flat(2).join(' ');
     if (colCount === 2 && /Nơi nhận\s*:/i.test(flat)) {
@@ -587,7 +733,6 @@ export async function importDocxFromBuffer(
   }
 
   let pendingCaption: string | undefined;
-
   const flushPendingCaptionAsText = () => {
     if (pendingCaption) {
       rawBodyBlocks.push(makeTextBlock(pendingCaption));
@@ -595,11 +740,12 @@ export async function importDocxFromBuffer(
     }
   };
 
+  let inTitleZone = true; // Collects multi-line subject / subtitle directly beneath docTitle
+
   blocks.forEach((block, idx) => {
     if (block.type === 'table') {
-      const richTable = extractRichTable(block.xml);
-      const richMatrix = richTable.rows;
-      const matrix = richMatrix.map((row) => row.map((c) => c.lines));
+      inTitleZone = false;
+      const matrix = extractTableTextMatrix(block.xml);
 
       if (idx === headerTableIndex) {
         const row0 = matrix[0] || [];
@@ -625,8 +771,8 @@ export async function importDocxFromBuffer(
           for (const line of left1) {
             if (/^Số\s*:/i.test(line)) {
               docNumber = line.replace(/^Số\s*:\s*/i, '').trim();
-            } else if (!subject) {
-              subject = line.trim();
+            } else if (line.trim()) {
+              subjectLines.push(line.trim());
             }
           }
           for (const line of right1) {
@@ -684,37 +830,19 @@ export async function importDocxFromBuffer(
         return;
       }
 
-      // Real structured content table inside main body (join cell paragraphs with \n!)
-      if (richMatrix.length > 0) {
+      // Real structured content table with colSpan, rowSpan, mergedInto, actual bold/italic
+      const rich = parseRichTable(block.xml);
+      if (rich.rows.length > 0) {
         contentTablesCount++;
-        const colCount = Math.max(...richMatrix.map((r) => r.length));
-        const headerRow = richMatrix[0];
-        const headers = Array.from({ length: colCount }, (_, c) =>
-          (headerRow[c]?.lines.join('\n') || '').trim()
-        );
-        const bodyRows = richMatrix.slice(1).map((row) =>
-          Array.from({ length: colCount }, (_, c) =>
-            (row[c]?.lines.join('\n') || '').trim()
-          )
-        );
-        const alignments: TableAlignment[] = Array.from({ length: colCount }, (_, c) => {
-          const sampleAlign = richMatrix[1]?.[c]?.align;
-          return sampleAlign ?? inferColumnAlignment(headers[c]);
-        });
-        const hasAnyHeight = richTable.rowHeightsMm.some((h) => h > 0);
-
+        const hasAnyHeight = rich.rowHeightsMm.some((h) => h > 0);
         rawBodyBlocks.push(
-          makeTableBlock(
-            headers,
-            bodyRows.length > 0 ? bodyRows : [Array(colCount).fill('')],
-            pendingCaption,
-            alignments,
-            {
-              columnWidths: richTable.columnWidthsPct,
-              rowHeights: hasAnyHeight ? richTable.rowHeightsMm : undefined,
-              bordered: richTable.bordered,
-            }
-          )
+          makeTableBlockFromCells(rich.rows, {
+            caption: pendingCaption,
+            hasHeaderRow: rich.hasHeaderRow,
+            columnWidths: rich.columnWidthsPct,
+            rowHeights: hasAnyHeight ? rich.rowHeightsMm : undefined,
+            bordered: rich.bordered,
+          })
         );
         pendingCaption = undefined;
       }
@@ -723,7 +851,23 @@ export async function importDocxFromBuffer(
 
     // Top-level paragraph
     const text = extractParagraphText(block.xml);
-    if (!text) return;
+    const hasBotBorder = hasParagraphBottomBorder(block.xml);
+
+    // Pure rule paragraph right after subject sets showSubjectLine = true without adding text
+    if (!text) {
+      if (hasBotBorder && (subjectLines.length > 0 || subjectSubtitle)) {
+        showSubjectLine = true;
+      }
+      return;
+    }
+
+    // Pure underscore divider line right after subject -> detect rule, skip storing underscores
+    if (/^[_\-–—]{4,}$/.test(text)) {
+      if (subjectLines.length > 0 || subjectSubtitle) showSubjectLine = true;
+      return;
+    }
+
+    const styles = detectRunStyles(block.xml);
 
     if (!nationalMottoTop && /cộng\s+hòa\s+xã\s+hội/i.test(text)) {
       nationalMottoTop = text;
@@ -747,49 +891,68 @@ export async function importDocxFromBuffer(
         return;
       }
     }
-    if (
-      !docTitle &&
-      /^(THÔNG BÁO|TỜ TRÌNH|KẾ HOẠCH|QUYẾT ĐỊNH|GIẤY MỜI)$/i.test(text)
-    ) {
+    if (!docTitle && KNOWN_TITLE_REGEX.test(text)) {
       docTitle = text.toUpperCase();
+      inTitleZone = true;
+      if (hasBotBorder) showSubjectLine = true;
       return;
     }
-    if (!subject && /^V\/v\s+/i.test(text)) {
-      subject = text;
+    if (subjectLines.length === 0 && /^V\/v\s+/i.test(text)) {
+      subjectLines.push(text);
+      subjectBold = styles.bold;
+      if (hasBotBorder) showSubjectLine = true;
       return;
     }
     if (/^Kính gửi\s*:/i.test(text)) {
+      inTitleZone = false;
       const rest = text.replace(/^Kính gửi\s*:\s*/i, '').trim();
       if (rest) recipients.push(stripLeadingDash(rest));
       return;
     }
-    if (
-      docTitle &&
-      !subject &&
-      rawBodyBlocks.length === 0 &&
-      recipients.length === 0 &&
-      text.length < 180
-    ) {
-      subject = text;
-      return;
+
+    // Multi-line title/subject/subtitle collector directly under docTitle
+    if (docTitle && inTitleZone && rawBodyBlocks.length === 0 && recipients.length === 0) {
+      // Quyết định issuing authority line
+      if (
+        docTitle === 'QUYẾT ĐỊNH' &&
+        !issuerAuthority &&
+        text === text.toUpperCase() &&
+        !/^(Căn cứ|Theo đề nghị|QUYẾT ĐỊNH)/i.test(text) &&
+        text.length < 120 &&
+        subjectLines.length > 0
+      ) {
+        issuerAuthority = text;
+        inTitleZone = false;
+        return;
+      }
+
+      // Stop title zone on obvious body paragraphs (headings like I., II., Điều 1., Căn cứ, or long prose ending in .)
+      const looksLikeBody =
+        /^(?:[IVXLC]+\.\s|PHẦN\s|MỤC\s|Điều\s+\d+\.|Căn cứ\s|Theo đề nghị\s|QUYẾT ĐỊNH:?$|\d+\.\s)/i.test(
+          text
+        ) || (subjectLines.length > 0 && text.length > 150);
+
+      if (!looksLikeBody) {
+        const isParenSubtitle = /^\([\s\S]+\)$/.test(text);
+        if (subjectLines.length > 0 && (isParenSubtitle || (styles.italic && !styles.bold))) {
+          subjectSubtitle = subjectSubtitle ? `${subjectSubtitle}\n${text}` : text;
+          if (hasBotBorder) showSubjectLine = true;
+          return;
+        }
+        if (subjectLines.length === 0 || (styles.bold && text.length < 160)) {
+          subjectLines.push(text);
+          if (subjectBold === undefined) subjectBold = styles.bold;
+          if (hasBotBorder) showSubjectLine = true;
+          return;
+        }
+      }
+      inTitleZone = false;
     }
-    // Quyết định issuing authority line directly under title & subject
-    if (
-      docTitle === 'QUYẾT ĐỊNH' &&
-      !issuerAuthority &&
-      rawBodyBlocks.length === 0 &&
-      text === text.toUpperCase() &&
-      !/^(Căn cứ|Theo đề nghị|QUYẾT ĐỊNH)/i.test(text) &&
-      text.length < 120
-    ) {
-      issuerAuthority = text;
-      return;
-    }
+
     if (footerTableIndex === -1 && /^Nơi nhận\s*:/i.test(text)) {
       return;
     }
 
-    // Hold table caption paragraph to attach directly onto the immediately following table
     if (/^Bảng\s+\d+[.:]?\s+/i.test(text) && text.length < 160) {
       flushPendingCaptionAsText();
       pendingCaption = text;
@@ -851,7 +1014,10 @@ export async function importDocxFromBuffer(
     year,
     docTitle,
     issuerAuthority: issuerAuthority || undefined,
-    subject,
+    subject: subjectLines.join('\n'),
+    subjectBold,
+    subjectSubtitle: subjectSubtitle || undefined,
+    showSubjectLine,
     recipients,
     blocks: mergedBlocks,
     ccList,
@@ -870,7 +1036,8 @@ export async function importDocxFromBuffer(
     stats: {
       tablesFound: tableBlocks.length,
       contentTablesCount,
-      paragraphsFound: bodyParagraphIndices.length || mergedBlocks.filter((b) => b.type === 'text').length,
+      paragraphsFound:
+        bodyParagraphIndices.length || mergedBlocks.filter((b) => b.type === 'text').length,
       hasFooterFile: physicalMeta.footerFilesChecked.length > 0,
       hasHeaderFile: physicalMeta.headerFilesChecked.length > 0,
     },

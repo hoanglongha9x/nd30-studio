@@ -697,11 +697,61 @@ export default function App() {
                     onChange={(v) => updateDoc({ ...doc, issuerAuthority: v })}
                   />
                 )}
-                <Field
-                  label={doc.docType === 'cong-van' ? 'Trích yếu (V/v ...)' : 'Trích yếu nội dung'}
-                  value={doc.subject}
-                  onChange={(v) => updateDoc({ ...doc, subject: v })}
-                />
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                        {doc.docType === 'cong-van' ? 'Trích yếu (V/v ...)' : 'Trích yếu nội dung (nhiều dòng)'}
+                      </label>
+                      <label className="inline-flex items-center gap-1 text-[10px] font-semibold cursor-pointer select-none" style={{ color: 'var(--text-muted)' }}>
+                        <input
+                          type="checkbox"
+                          checked={doc.subjectBold !== false}
+                          onChange={(e) =>
+                            updateDoc({ ...doc, subjectBold: e.target.checked })
+                          }
+                          className="h-3 w-3 accent-indigo-600"
+                        />
+                        In đậm trích yếu
+                      </label>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={doc.subject}
+                      onChange={(e) => updateDoc({ ...doc, subject: e.target.value })}
+                      className="w-full rounded-lg p-2.5 text-xs leading-relaxed outline-none focus:ring-2 focus:ring-indigo-500/40"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text)',
+                      }}
+                    />
+                  </div>
+
+                  {(doc.docType !== 'cong-van' || doc.docTitle.trim().length > 0) && (
+                    <>
+                      <Field
+                        label="Phụ đề trích yếu (tùy chọn · mặc định in nghiêng, không đậm)"
+                        value={doc.subjectSubtitle || ''}
+                        placeholder="(Dành cho Hạng mục Mở rộng)"
+                        onChange={(v) =>
+                          updateDoc({ ...doc, subjectSubtitle: v || undefined })
+                        }
+                      />
+                      <label className="inline-flex items-center gap-2 text-[11px] font-medium cursor-pointer select-none" style={{ color: 'var(--text-muted)' }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(doc.showSubjectLine)}
+                          onChange={(e) =>
+                            updateDoc({ ...doc, showSubjectLine: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 accent-indigo-600 rounded"
+                        />
+                        <span>Hiển thị đường kẻ dưới trích yếu</span>
+                      </label>
+                    </>
+                  )}
+                </div>
 
                 <div>
                   <label className="block text-[11px] font-semibold mb-1" style={{ color: 'var(--text-muted)' }}>

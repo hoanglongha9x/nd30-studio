@@ -95,14 +95,14 @@ const t1 = tables[0];
 assert.equal(t1.type, 'table');
 assert.equal(t1.bordered, true);
 assert.equal(
-  t1.headers[1],
+  t1.rows[0][1].text,
   'NGƯỜI XEM XÉT\nPHÓ HIỆU TRƯỞNG',
-  `Expected newline preserved in header, got: ${JSON.stringify(t1.headers[1])}`
+  `Expected newline preserved in header, got: ${JSON.stringify(t1.rows[0][1].text)}`
 );
 assert.equal(
-  t1.rows[0][1],
+  t1.rows[1][1].text,
   'Dòng 1\nDòng 2\nDòng 3',
-  `Expected multiline cell preserved, got: ${JSON.stringify(t1.rows[0][1])}`
+  `Expected multiline cell preserved, got: ${JSON.stringify(t1.rows[1][1].text)}`
 );
 assert.ok(t1.columnWidths && Math.abs(t1.columnWidths[0] - 15) <= 1, `Expected col0≈15%, got ${t1.columnWidths}`);
 assert.ok(t1.columnWidths && Math.abs(t1.columnWidths[1] - 55) <= 1, `Expected col1≈55%, got ${t1.columnWidths}`);
@@ -112,21 +112,21 @@ assert.ok(t1.rowHeights && Math.abs(t1.rowHeights[1] - 25) <= 0.5, `Expected row
 
 const t2 = tables[1];
 assert.equal(t2.bordered, false, 'Expected bordered=false preserved on signature table');
-assert.equal(t2.headers[0], 'NGƯỜI LẬP\nVĂN PHÒNG');
-assert.equal(t2.headers[1], 'NGƯỜI DUYỆT\nHIỆU TRƯỞNG');
+assert.equal(t2.rows[0][0].text, 'NGƯỜI LẬP\nVĂN PHÒNG');
+assert.equal(t2.rows[0][1].text, 'NGƯỜI DUYỆT\nHIỆU TRƯỞNG');
 assert.ok(t2.rowHeights && Math.abs(t2.rowHeights[1] - 25) <= 0.5);
 
 console.log('PASS (2): Table 1 round-trip:', {
   columnWidths: t1.columnWidths,
   rowHeights: t1.rowHeights,
-  header1: t1.headers[1],
-  cell1: t1.rows[0][1],
+  header1: t1.rows[0][1].text,
+  cell1: t1.rows[1][1].text,
   bordered: t1.bordered,
 });
 console.log('PASS (3): Borderless Table 2 round-trip:', {
   columnWidths: t2.columnWidths,
   rowHeights: t2.rowHeights,
-  headers: t2.headers,
+  headers: t2.rows[0].map((c) => c.text),
   bordered: t2.bordered,
 });
 console.log('\nALL TABLE DIMENSIONS & MULTILINE TESTS PASSED!');

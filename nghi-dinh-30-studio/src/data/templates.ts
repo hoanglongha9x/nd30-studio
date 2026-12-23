@@ -64,7 +64,9 @@ export const PRESET_TEMPLATES: {
       subject: SAMPLE_CONG_VAN_DOC.subject,
       recipients: [...SAMPLE_CONG_VAN_DOC.recipients],
       blocks: SAMPLE_CONG_VAN_DOC.blocks.map((b) =>
-        b.type === 'text' ? { ...b } : { ...b, headers: [...b.headers], rows: b.rows.map((r) => [...r]) }
+        b.type === 'text'
+          ? { ...b }
+          : { ...b, rows: b.rows.map((r) => r.map((c) => ({ ...c }))) }
       ),
       ccList: [...SAMPLE_CONG_VAN_DOC.ccList],
       signerAuthority: SAMPLE_CONG_VAN_DOC.signerAuthority,
@@ -90,6 +92,7 @@ export const PRESET_TEMPLATES: {
       year: '2026',
       docTitle: 'THÔNG BÁO',
       subject: 'Về việc tổ chức kiểm tra giữa học kỳ II năm học 2025 - 2026',
+      showSubjectLine: true,
       recipients: [],
       blocks: [
         {
@@ -128,6 +131,7 @@ export const PRESET_TEMPLATES: {
       year: '2026',
       docTitle: 'TỜ TRÌNH',
       subject: 'Về việc phê duyệt kế hoạch mua sắm thiết bị chuyển đổi số văn thư năm 2026',
+      showSubjectLine: true,
       recipients: ['Sở Giáo dục và Đào tạo tỉnh Gia Lai.'],
       blocks: [
         {
@@ -165,6 +169,7 @@ export const PRESET_TEMPLATES: {
       year: '2026',
       docTitle: 'KẾ HOẠCH',
       subject: 'Tổ chức tập huấn nghiệp vụ công tác văn thư, lưu trữ năm học 2025 - 2026',
+      showSubjectLine: true,
       recipients: [],
       blocks: [
         {
@@ -181,12 +186,28 @@ export const PRESET_TEMPLATES: {
           id: 'tbl-kh-1',
           type: 'table',
           caption: 'Bảng 1. Tiến độ tổ chức tập huấn',
-          headers: ['STT', 'Nội dung chuyên đề', 'Thời gian', 'Đơn vị phụ trách'],
+          hasHeaderRow: true,
+          bordered: true,
           rows: [
-            ['1', 'Thể thức văn bản theo Nghị định số 30/2020/NĐ-CP', '08 giờ 00 phút', 'Văn phòng nhà trường'],
-            ['2', 'Thực hành chuẩn hóa công văn, quyết định và kế hoạch', '09 giờ 30 phút', 'Các tổ chuyên môn'],
+            [
+              { text: 'STT', bold: true, align: 'center' },
+              { text: 'Nội dung chuyên đề', bold: true, align: 'center' },
+              { text: 'Thời gian', bold: true, align: 'center' },
+              { text: 'Đơn vị phụ trách', bold: true, align: 'center' },
+            ],
+            [
+              { text: '1', align: 'center' },
+              { text: 'Thể thức văn bản theo Nghị định số 30/2020/NĐ-CP', align: 'left' },
+              { text: '08 giờ 00 phút', align: 'center' },
+              { text: 'Văn phòng nhà trường', align: 'left' },
+            ],
+            [
+              { text: '2', align: 'center' },
+              { text: 'Thực hành chuẩn hóa công văn, quyết định và kế hoạch', align: 'left' },
+              { text: '09 giờ 30 phút', align: 'center' },
+              { text: 'Các tổ chuyên môn', align: 'left' },
+            ],
           ],
-          alignments: ['center', 'left', 'center', 'left'],
         },
         {
           id: 'txt-kh-2',
@@ -197,12 +218,28 @@ export const PRESET_TEMPLATES: {
           id: 'tbl-kh-2',
           type: 'table',
           caption: 'Bảng 2. Dự toán kinh phí dự kiến',
-          headers: ['STT', 'Khoản mục chi', 'Đơn vị tính', 'Thành tiền (VNĐ)'],
+          hasHeaderRow: true,
+          bordered: true,
           rows: [
-            ['1', 'In ấn tài liệu hướng dẫn nghiệp vụ', 'Bộ', '3.500.000'],
-            ['2', 'Hội trường, nước uống đại biểu', 'Buổi', '1.500.000'],
+            [
+              { text: 'STT', bold: true, align: 'center' },
+              { text: 'Khoản mục chi', bold: true, align: 'center' },
+              { text: 'Đơn vị tính', bold: true, align: 'center' },
+              { text: 'Thành tiền (VNĐ)', bold: true, align: 'center' },
+            ],
+            [
+              { text: '1', align: 'center' },
+              { text: 'In ấn tài liệu hướng dẫn nghiệp vụ', align: 'left' },
+              { text: 'Bộ', align: 'center' },
+              { text: '3.500.000', align: 'right' },
+            ],
+            [
+              { text: '2', align: 'center' },
+              { text: 'Hội trường, nước uống đại biểu', align: 'left' },
+              { text: 'Buổi', align: 'center' },
+              { text: '1.500.000', align: 'right' },
+            ],
           ],
-          alignments: ['center', 'left', 'center', 'right'],
         },
         {
           id: 'txt-kh-3',
@@ -238,6 +275,7 @@ export const PRESET_TEMPLATES: {
       docTitle: 'QUYẾT ĐỊNH',
       issuerAuthority: 'HIỆU TRƯỞNG TRƯỜNG THPT MẪU MINH HỌA',
       subject: 'Về việc thành lập Tổ công tác chuẩn hóa văn bản hành chính năm 2026',
+      showSubjectLine: true,
       recipients: [],
       blocks: [
         {
@@ -278,6 +316,7 @@ export const PRESET_TEMPLATES: {
       year: '2026',
       docTitle: 'GIẤY MỜI',
       subject: 'Tham dự buổi tập huấn nghiệp vụ công tác văn thư năm 2026',
+      showSubjectLine: true,
       recipients: ['Trưởng các tổ chuyên môn;', 'Cán bộ phụ trách văn thư.'],
       blocks: [
         {
